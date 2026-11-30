@@ -4,8 +4,9 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { readFile, stat } from 'node:fs/promises';
 import { join, normalize, extname, sep, dirname } from 'node:path';
 
-const MAX_REQUEST = 96 * 1024 * 1024;
+const MAX_REQUEST = 160 * 1024 * 1024;
 const MAX_IMAGE = 64 * 1024 * 1024;
+const MAX_REFERENCES = 8;
 const DEFAULT_ORIGINS = [5173, 5174, 4173, 8787, 17860].flatMap(port => ['localhost', '127.0.0.1'].map(host => `http://${host}:${port}`));
 class ApiError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -46,6 +47,24 @@ function decodeDataUrl(value, label) {
   return decodeBase64(match[1], label);
 }
 
+/**
+ * 解析多张或单张参考图片列表，并向后兼容旧版 reference 字段。
+ */
+function extractReferences(body) {
+  if (body.references != null) {
+    if (!Array.isArray(body.references)) throw new ApiError('参考图片列表格式不正确。');
+    if (body.references.length > MAX_REFERENCES) throw new ApiError(`参考图片最多支持 ${MAX_REFERENCES} 张。`);
+    if (body.references.length > 0 || !body.reference) {
+      return body.references.map((item, idx) => {
+        const raw = typeof item === 'string' ? item : item?.image;
+        return decodeDataUrl(raw, `第 ${idx + 1} 张参考图片`);
+      });
+    }
+  }
+  if (body.reference) return [decodeDataUrl(body.reference, '参考图片')];
+  return [];
+}
+
 function normalizeBaseUrl(raw) {
   let url;
   try { url = new URL(raw); } catch { throw new ApiError('请填写完整的 API 地址，例如 https://你的服务/v1。'); }
@@ -64,7 +83,12 @@ function redact(message, apiKey) {
 
 async function generate(body, {fetchImpl, timeoutMs, signal}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ApiError('请求数据格式不正确。');
-  const {baseUrl, apiKey = '', model, prompt, mode = 'generations', size = '4096x4096'} = body;
+  const {baseUrl, apiKey = '', model, prompt, mode = 'generations'} = body;
+  let size = body.size ?? '1024x1024';
+  // GPT Image 系列不支持 4096x4096，若收到 4K 尺寸自动安全回落为 1024x1024
+  if (typeof model === 'string' && /^gpt-image/i.test(model.trim()) && size === '4096x4096') {
+    size = '1024x1024';
+  }
   if (typeof apiKey !== 'string' || apiKey.length > 4096 || /[\r\n]/.test(apiKey)) throw new ApiError('API 密钥格式不正确。');
   if (typeof model !== 'string' || !model.trim() || model.length > 200) throw new ApiError('请填写模型名称。');
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 32000) throw new ApiError('请填写生成描述（最多 32000 字符）。');
@@ -85,21 +109,28 @@ async function generate(body, {fetchImpl, timeoutMs, signal}) {
   }
   let payload;
   if (mode === 'edits') {
-    const primary = decodeDataUrl(body.image || body.reference, '编辑用图片');
+    const refs = extractReferences(body);
+    const hasPrimary = Boolean(body.image);
+    const primary = hasPrimary ? decodeDataUrl(body.image, '编辑用图片') : (refs[0] || decodeDataUrl(undefined, '编辑用图片'));
+    const extraRefs = hasPrimary ? refs : refs.slice(1);
     payload = new FormData();
     Object.entries(params).forEach(([key, value]) => payload.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value)));
     const extension = primary.type.split('/')[1];
-    const reference = body.image && body.reference ? decodeDataUrl(body.reference, '参考图片') : null;
-    const field = reference ? 'image[]' : 'image';
+    const field = extraRefs.length > 0 ? 'image[]' : 'image';
     payload.append(field, new Blob([primary.bytes], {type: primary.type}), `viewport.${extension}`);
-    if (reference) payload.append(field, new Blob([reference.bytes], {type: reference.type}), `reference.${reference.type.split('/')[1]}`);
+    extraRefs.forEach((ref, idx) => {
+      const refExt = ref.type.split('/')[1];
+      const fileName = extraRefs.length === 1 ? `reference.${refExt}` : `reference-${idx + 1}.${refExt}`;
+      payload.append(field, new Blob([ref.bytes], {type: ref.type}), fileName);
+    });
     if (body.mask) {
       const mask = decodeDataUrl(body.mask, '遮罩图片');
       if (mask.type !== 'image/png') throw new ApiError('编辑遮罩必须是 PNG 图片。');
       payload.append('mask', new Blob([mask.bytes], {type: mask.type}), 'mask.png');
     }
   } else {
-    if (body.image || body.reference || body.mask) throw new ApiError('文生图模式不发送参考图片；使用参考图片请切换到图生图模式。');
+    const hasRefs = Array.isArray(body.references) ? body.references.length > 0 : Boolean(body.references);
+    if (body.image || body.reference || hasRefs || body.mask) throw new ApiError('文生图模式不发送参考图片；使用参考图片请切换到图生图模式。');
     headers['Content-Type'] = 'application/json';
     payload = JSON.stringify(params);
   }

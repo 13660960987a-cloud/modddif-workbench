@@ -156,6 +156,47 @@ function flipRows(pixels, size) {
   }
 }
 
+/**
+ * 跨视角色彩/亮度一致性对齐：利用 UV 空间重叠区域统计各通道均值比，
+ * 将新视角柔和拉齐到已累积视角的色温与曝光，消除顶视/侧视之间的色差断层。
+ * 仅在重叠像素足够多时生效，返回实际应用的 RGB 增益。
+ */
+export function alignViewColors(acc, pixels, { minOverlap = 500, minGain = 0.72, maxGain = 1.38, strength = 0.85 } = {}) {
+  const { color, weight } = acc;
+  let sumW = 0, ar = 0, ag = 0, ab = 0, nr = 0, ng = 0, nb = 0, count = 0;
+  for (let i = 0, p = 0; i < weight.length; i++, p += 4) {
+    const wa = weight[i];
+    if (wa < 0.04) continue;
+    const a = pixels[p + 3] / 255;
+    if (a < 0.25) continue;
+    // 排除死黑与过曝像素，避免阴影或高光拉偏整体色温统计
+    const la = 0.299 * color[p] + 0.587 * color[p + 1] + 0.114 * color[p + 2];
+    const ln = 0.299 * pixels[p] + 0.587 * pixels[p + 1] + 0.114 * pixels[p + 2];
+    if (la < 14 || la > 242 || ln < 14 || ln > 242) continue;
+    const w = Math.min(wa, a);
+    ar += color[p] * w; ag += color[p + 1] * w; ab += color[p + 2] * w;
+    nr += pixels[p] * w; ng += pixels[p + 1] * w; nb += pixels[p + 2] * w;
+    sumW += w;
+    count++;
+  }
+  if (count < minOverlap || sumW <= 1e-4) return [1, 1, 1];
+  const clamp = v => Math.max(minGain, Math.min(maxGain, v));
+  const raw = [
+    nr > 1e-4 ? clamp(ar / nr) : 1,
+    ng > 1e-4 ? clamp(ag / ng) : 1,
+    nb > 1e-4 ? clamp(ab / nb) : 1,
+  ];
+  const gain = raw.map(g => 1 + (g - 1) * strength);
+  if (Math.abs(gain[0] - 1) < 0.01 && Math.abs(gain[1] - 1) < 0.01 && Math.abs(gain[2] - 1) < 0.01) return [1, 1, 1];
+  for (let p = 0; p < pixels.length; p += 4) {
+    if (!pixels[p + 3]) continue;
+    pixels[p] = Math.min(255, Math.round(pixels[p] * gain[0]));
+    pixels[p + 1] = Math.min(255, Math.round(pixels[p + 1] * gain[1]));
+    pixels[p + 2] = Math.min(255, Math.round(pixels[p + 2] * gain[2]));
+  }
+  return gain;
+}
+
 /** Weighted running average of one view's bake into an accumulator (straight alpha = weight). */
 export function accumulateView(acc, pixels) {
   const { color, weight } = acc;
@@ -314,6 +355,7 @@ export async function bakeProjection({ renderer, meshes, camera, image, size = 4
     renderer.toneMapping = previous.toneMapping;
     renderer.xr.enabled = previous.xr;
     geometryPairs.forEach(p => p.geometry.dispose());
+    depthTarget.depthTexture?.dispose();
     paddingTarget.dispose(); coverageTarget.dispose(); coverageMaterial.dispose(); paddingShader.dispose(); paddingGeometry.dispose(); depthTarget.dispose(); bakeTarget.dispose(); texture.dispose(); shader.dispose(); depthMaterial.dispose();
   }
 }
@@ -351,6 +393,69 @@ export async function generateNormalMap({ source, size = 4096, strength = 2, fli
       out.data[p + 3] = 255;
     }
     if (y % 128 === 0) { onProgress((y + 1) / size); await nextFrame(); }
+  }
+  ctx.putImageData(out, 0, 0);
+  onProgress(1);
+  return canvas;
+}
+
+/**
+ * 从当前颜色贴图提取高频微表面法线（先高通去除大块明暗与色块，再 Sobel 转切线空间法线），
+ * 用于通过 RNM 叠加到模型原有雕刻法线之上，增强近景颗粒与纹路锐度而不破坏大结构。
+ */
+export async function generateMicroNormalMap({ source, size = 4096, strength = 1.6, radius = 3, onProgress = () => {} }) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, size, size);
+  ctx.drawImage(source, 0, 0, size, size);
+  const src = ctx.getImageData(0, 0, size, size).data;
+  const n = size * size;
+  const lum = new Float32Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    lum[i] = (src[p] * 0.2126 + src[p + 1] * 0.7152 + src[p + 2] * 0.0722) / 255;
+  }
+  // 可分离盒式模糊求低频基底，再做高通（lum - lowFreq），避免大色块边缘产生假台阶
+  const r = Math.max(2, Math.round(radius * (size / 2048)));
+  const span = 2 * r + 1;
+  const tmp = new Float32Array(n);
+  for (let y = 0; y < size; y++) {
+    let sum = 0; const row = y * size;
+    for (let i = -r; i <= r; i++) sum += lum[row + Math.min(size - 1, Math.max(0, i))];
+    for (let x = 0; x < size; x++) {
+      tmp[row + x] = sum / span;
+      sum += lum[row + Math.min(size - 1, x + r + 1)] - lum[row + Math.max(0, x - r)];
+    }
+    if ((y & 255) === 0) await nextFrame();
+  }
+  const hp = new Float32Array(n);
+  for (let x = 0; x < size; x++) {
+    let sum = 0;
+    for (let i = -r; i <= r; i++) sum += tmp[Math.min(size - 1, Math.max(0, i)) * size + x];
+    for (let y = 0; y < size; y++) {
+      const idx = y * size + x;
+      hp[idx] = lum[idx] - sum / span;
+      sum += tmp[Math.min(size - 1, y + r + 1) * size + x] - tmp[Math.max(0, y - r) * size + x];
+    }
+    if ((x & 255) === 0) await nextFrame();
+  }
+  const out = ctx.createImageData(size, size);
+  const sample = (x, y) => hp[Math.min(size - 1, Math.max(0, y)) * size + Math.min(size - 1, Math.max(0, x))];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tl = sample(x - 1, y - 1), tc = sample(x, y - 1), tr = sample(x + 1, y - 1);
+      const ml = sample(x - 1, y), mr = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1), bc = sample(x, y + 1), br = sample(x + 1, y + 1);
+      const dx = (tr + 2 * mr + br - tl - 2 * ml - bl) * strength * 1.5;
+      const dy = (bl + 2 * bc + br - tl - 2 * tc - tr) * strength * 1.5;
+      const nx = -dx, ny = dy;
+      const len = Math.hypot(nx, ny, 1), p = (y * size + x) * 4;
+      out.data[p] = Math.round((nx / len * 0.5 + 0.5) * 255);
+      out.data[p + 1] = Math.round((ny / len * 0.5 + 0.5) * 255);
+      out.data[p + 2] = Math.round((1 / len * 0.5 + 0.5) * 255);
+      out.data[p + 3] = 255;
+    }
+    if ((y & 127) === 0) { onProgress((y + 1) / size); await nextFrame(); }
   }
   ctx.putImageData(out, 0, 0);
   onProgress(1);

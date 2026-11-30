@@ -9,7 +9,7 @@ import { bakeAO } from './ao-bake.js';
 import { mergeDetail } from './uv-refine.js';
 import { bakeVertexCurvature, normalMapCurvature, buildShadeCanvas, applyShade } from './shape-shade.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { bakeProjection, generateNormalMap, gpuLimits, checkBakeSize, accumulateView, accumulateMax, finishAccumulator } from './texture-engine.js';
+import { bakeProjection, generateNormalMap, generateMicroNormalMap, gpuLimits, checkBakeSize, alignViewColors, accumulateView, accumulateMax, finishAccumulator } from './texture-engine.js';
 
 const canvasOf = size => Object.assign(document.createElement('canvas'), { width: size, height: size });
 const imageOf = url => new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = () => reject(new Error('无法读取图片，请使用 PNG、JPEG 或 WebP。')); image.src = url; });
@@ -50,13 +50,14 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   let viewLock = null, lockedCamera = null, lockedKey = '';
   // Section cut {axis, keep, offset}: the removed half is hidden in the view, in generation snapshots and in the bake.
   let cut = null, activePlane = null;
-  const shadeOptions = { on: true, cavity: .65, edge: .5, opacity: 1 };
+  const shadeOptions = { on: true, cavity: .55, edge: .35, opacity: 1 };
   // glTF UVs put v=0 at the TOP of the image; workbench canvases put v=1 on the first row (flipY=true).
   // Standalone PNGs must follow the model's own convention, or DCC tools map them upside down.
   let uvDown = false;
   // ORM = R ambient occlusion, G roughness, B metalness (glTF layout). Zones assign roughness/metalness per colour cluster.
   let zones = null; const ormOptions = { size: 4096, aoStrength: 1, useZones: true, zoneStrength: .85, wear: .5 };
-  ormOptions.aoStrength = 1.3;
+  // Measured on two bronze models: 1.3 crushed eye sockets and carving grooves to black; 0.6 keeps depth.
+  ormOptions.aoStrength = .6;
   const history = [];
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(1, 64), new THREE.MeshBasicMaterial({ color: 0x050608, transparent: true, opacity: .55 }));
   shadow.rotation.x = -Math.PI / 2; shadow.position.y = -.005; scene.add(shadow);
@@ -71,30 +72,71 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   }
   const observer = new ResizeObserver(resize); observer.observe(container); resize();
   function emit() { onChange(); container.dispatchEvent(new CustomEvent('workbench-change')); }
-  function pushHistory() { history.push(layers.map(l => ({ ...l }))); if (history.length > 15) history.shift(); redoStack = []; }
+  let compareOriginal = false;
+  function collectReferencedLayerCanvases() {
+    const live = new Set();
+    const mark = stack => {
+      for (const layer of stack || []) {
+        for (const entry of layer?.entries || []) {
+          if (entry?.canvas) live.add(entry.canvas);
+        }
+      }
+    };
+    mark(layers);
+    for (const snap of history) mark(snap);
+    for (const snap of redoStack) mark(snap);
+    return live;
+  }
+  /** 回收已被历史栈淘汰且不再被引用的 4K 离屏画布，防止连续烘焙叠加显存溢出。 */
+  function reclaimUnusedCanvases(candidates = []) {
+    if (!candidates?.length) return;
+    const live = collectReferencedLayerCanvases();
+    for (const item of candidates) {
+      const list = Array.isArray(item?.entries) ? item.entries : [item];
+      for (const entry of list) {
+        const c = entry?.canvas;
+        if (c && !live.has(c) && (c.width || c.height)) c.width = c.height = 0;
+      }
+    }
+  }
+  function pushHistory() {
+    history.push(layers.map(l => ({ ...l })));
+    const evicted = [];
+    while (history.length > 8) evicted.push(...history.shift());
+    const droppedRedo = redoStack.flat();
+    redoStack = [];
+    reclaimUnusedCanvases([...evicted, ...droppedRedo]);
+  }
   function setRender(mode) {
     renderMode = mode; previewMaterials.forEach(m => m.dispose()); previewMaterials = [];
     meshes.forEach(mesh => {
       const rs = records.filter(r => r.mesh === mesh);
       const materials = rs.map(r => {
+        const active = compareOriginal ? r.original : r.material;
         if (mode === 'WIR') { const m = new THREE.MeshBasicMaterial({ color: 0xe99078, wireframe: true }); previewMaterials.push(m); return m; }
-        if (mode === 'NOR') { const m = new THREE.MeshNormalMaterial({ normalMap: r.material.normalMap, normalScale: r.material.normalScale?.clone() || new THREE.Vector2(1, 1) }); previewMaterials.push(m); return m; }
+        if (mode === 'NOR') { const m = new THREE.MeshNormalMaterial({ normalMap: active.normalMap, normalScale: active.normalScale?.clone() || new THREE.Vector2(1, 1) }); previewMaterials.push(m); return m; }
         if (mode === 'ROU' || mode === 'MET') {
-          // Show one ORM channel as greyscale: white = rough / metal.
-          const tex = r.ormTexture || r.material.roughnessMap || r.material.metalnessMap;
-          const ch = mode === 'ROU' ? 1 : 2, flat = mode === 'ROU' ? r.material.roughness : r.material.metalness;
+          // 以灰度预览单个 ORM 通道：白色 = 粗糙 / 金属
+          const tex = compareOriginal ? (active.roughnessMap || active.metalnessMap) : (r.ormTexture || active.roughnessMap || active.metalnessMap);
+          const ch = mode === 'ROU' ? 1 : 2, flat = mode === 'ROU' ? active.roughness : active.metalness;
           const m = new THREE.ShaderMaterial({ uniforms: { map: { value: tex || null }, hasMap: { value: !!tex }, ch: { value: ch }, uFlat: { value: flat }, flipV: { value: !!(tex && tex.flipY === false) } },
             vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
             fragmentShader: 'uniform sampler2D map; uniform bool hasMap; uniform int ch; uniform float uFlat; varying vec2 vUv; void main(){ float v = uFlat; if (hasMap) { vec4 t = texture2D(map, vUv); v = (ch == 1 ? t.g : t.b) * (ch == 1 ? 1.0 : 1.0); } gl_FragColor = vec4(vec3(v), 1.0); }',
-            side: r.material.side });
+            side: active.side });
           previewMaterials.push(m); return m;
         }
-        if (mode === 'FLA') { const m = new THREE.MeshBasicMaterial({ map: r.material.map, color: r.material.color, side: r.material.side, transparent: r.material.transparent, opacity: r.material.opacity, alphaTest: r.material.alphaTest }); previewMaterials.push(m); return m; }
-        return r.material;
+        if (mode === 'FLA') { const m = new THREE.MeshBasicMaterial({ map: active.map, color: active.color, side: active.side, transparent: active.transparent, opacity: active.opacity, alphaTest: active.alphaTest }); previewMaterials.push(m); return m; }
+        return active;
       });
       mesh.material = mesh.userData.workbenchMulti ? materials : materials[0];
     });
     applyClip();
+  }
+  /** 切换「原贴图对比」模式，便于一键对照导入时的原始贴图与当前绘制结果。 */
+  function setCompareOriginal(on) {
+    compareOriginal = !!on;
+    setRender(renderMode);
+    return compareOriginal;
   }
   function currentPlane() {
     if (!cut || !model) return null;
@@ -106,7 +148,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   }
   function applyClip() {
     activePlane = currentPlane(); const planes = activePlane ? [activePlane] : null;
-    [...records.map(r => r.material), ...previewMaterials].forEach(m => { m.clippingPlanes = planes; m.needsUpdate = true; });
+    [...records.flatMap(r => [r.material, r.original]), ...previewMaterials].forEach(m => { m.clippingPlanes = planes; m.needsUpdate = true; });
   }
   function setCut(next) {
     assertUnlocked();
@@ -114,16 +156,35 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     applyClip(); emit(); return cut && { ...cut };
   }
   function getParts() {
-    return meshes.map((m, i) => ({ id: m.uuid, name: m.name || m.parent?.name || `部件 ${i + 1}`, visible: m.visible, uv: !!m.geometry.attributes.uv, tris: Math.round((m.geometry.index?.count ?? m.geometry.attributes.position.count) / 3) }));
+    return meshes.map((m, i) => ({ id: m.uuid, name: m.name || m.parent?.name || `部件 ${i + 1}`, visible: m.visible, locked: !!m.userData.paintLocked, uv: !!m.geometry.attributes.uv, tris: Math.round((m.geometry.index?.count ?? m.geometry.attributes.position.count) / 3) }));
   }
   function setPartVisible(id, visible) { assertUnlocked(); const m = meshes.find(x => x.uuid === id); if (m) { m.visible = !!visible; emit(); } }
-  function soloPart(id) { assertUnlocked(); meshes.forEach(m => { m.visible = m.uuid === id; }); emit(); }
-  function showAllParts() { assertUnlocked(); meshes.forEach(m => { m.visible = true; }); emit(); }
+  /** 锁定/解锁部件贴图：锁定后仍参与显示与截图对齐，但投射/UV细化不会覆盖其已有贴图（保护高精五官等）。 */
+  function setPartLocked(id, locked) { assertUnlocked(); const m = meshes.find(x => x.uuid === id); if (m) { m.userData.paintLocked = !!locked; emit(); } }
+  /** 将当前相机平滑对焦到所有可见部件的中心与合适距离，便于单独编辑局部部件。 */
+  function focusVisible() {
+    assertUnlocked();
+    const { center, radius } = modelBounds();
+    if (!Number.isFinite(radius) || radius < 1e-6) return;
+    const dir = camera.position.clone().sub(controls.target);
+    if (dir.lengthSq() < 1e-6) dir.set(0, 0.08, 1);
+    dir.normalize();
+    const dist = Math.max(0.45, radius * 2.8);
+    controls.target.copy(center);
+    camera.position.copy(center).addScaledVector(dir, dist);
+    if (camera.isOrthographicCamera) { camera.zoom = Math.max(0.5, 1.35 / Math.max(radius, 0.1)); resize(); }
+    camera.lookAt(center);
+    controls.update();
+  }
+  function soloPart(id) { assertUnlocked(); meshes.forEach(m => { m.visible = m.uuid === id; }); focusVisible(); emit(); }
+  function showAllParts() { assertUnlocked(); meshes.forEach(m => { m.visible = true; }); fitView(); emit(); }
   // Bake inputs come from the snapshot, so changing the cut or hiding parts after generating cannot shift the projection.
   function bakeMeshes(snapshot) {
     const hidden = snapshot?.hidden, list = meshes.filter(m => hidden ? !hidden.includes(m.uuid) : m.visible);
     if (!list.length) throw new Error('所有部件都已隐藏，没有可以投射的表面。');
-    return list;
+    const writable = list.filter(m => !m.userData.paintLocked);
+    if (!writable.length) throw new Error('所有可见部件都已锁定贴图，请先解锁需要上色的部件。');
+    return writable;
   }
   const bakeClip = snapshot => snapshot && 'clip' in snapshot ? snapshot.clip : activePlane?.clone() ?? null;
   // OrbitControls keeps damping inertia in private deltas; zeroing them stops the camera exactly where it is.
@@ -173,25 +234,38 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     controls.update();
   }
   function disposeModel() {
-    group.clear(); records.forEach(r => { r.ormPaint = null; r.canvasTexture?.dispose(); r.normalTexture?.dispose(); r.ormTexture?.dispose(); r.emissiveTexture?.dispose(); r.material.dispose(); });
+    const allLayerSnapshots = [...layers, ...history.flat(), ...redoStack.flat()];
+    group.clear();
+    records.forEach(r => {
+      r.ormPaint = null;
+      r.canvasTexture?.dispose(); r.normalTexture?.dispose(); r.ormTexture?.dispose(); r.emissiveTexture?.dispose();
+      for (const key of ['colorCanvas', 'normalCanvas', 'emissiveCanvas', 'ormCanvas', 'aoCanvas', 'shadeCanvas', 'ormBase']) {
+        if (r[key] && typeof r[key].width === 'number') { r[key].width = r[key].height = 0; }
+        r[key] = null;
+      }
+      r.material.dispose();
+    });
     meshes.forEach(m => m.geometry.dispose()); previewMaterials.forEach(m => m.dispose());
     previewMaterials = []; records = []; meshes = []; layers = []; history.length = 0; redoStack = [];
+    for (const layer of allLayerSnapshots) {
+      for (const entry of layer?.entries || []) {
+        if (entry?.canvas) entry.canvas.width = entry.canvas.height = 0;
+      }
+    }
   }
-  function fit(obj, name) {
-    unlockView(); disposeModel(); cut = null; activePlane = null; zones = null; model = obj; modelName = name;
-    uvDown = !!obj.userData.workbenchUVDown;
-    const box = new THREE.Box3().setFromObject(obj), size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
-    if (!Number.isFinite(size.length()) || size.length() < 1e-8) throw new Error('模型没有可显示的网格。');
-    const scale = 1.85 / Math.max(size.x, size.y, size.z);
-    obj.position.sub(center); obj.scale.multiplyScalar(scale); obj.position.multiplyScalar(scale); obj.position.y += .95;
-    group.add(obj); obj.updateMatrixWorld(true);
+  let fitTransform = { center: new THREE.Vector3(), scale: 1 };
+  // 记录每个可独立拼装/调比例的部件组（主模型 + 后续追加的独立部件）
+  let assemblyParts = [];
+  function registerObjectMeshes(obj, fallbackPrefix = '', assemblyId = null) {
+    let added = 0;
     obj.traverse(mesh => {
       if (!mesh.isMesh) return;
-      // An explicit tangent frame keeps normal preview and GLB re-import consistent.
-      if(mesh.geometry.attributes.uv && mesh.geometry.attributes.normal && !mesh.geometry.attributes.tangent && mesh.geometry.index){
+      if (fallbackPrefix && (!mesh.name || /^tripo_node_[0-9a-f-]{12,}$/i.test(mesh.name))) mesh.name = added ? `${fallbackPrefix}_${added + 1}` : fallbackPrefix;
+      if (assemblyId) mesh.userData.assemblyId = assemblyId;
+      if (mesh.geometry.attributes.uv && mesh.geometry.attributes.normal && !mesh.geometry.attributes.tangent && mesh.geometry.index) {
         mesh.geometry.computeTangents();
-        const old=Array.isArray(mesh.material)?mesh.material:[mesh.material];
-        old.forEach(m=>{if(m.normalScale?.y<0)m.normalScale.y=Math.abs(m.normalScale.y);});
+        const old = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        old.forEach(m => { if (m.normalScale?.y < 0) m.normalScale.y = Math.abs(m.normalScale.y); });
       }
       meshes.push(mesh); mesh.userData.workbenchMulti = Array.isArray(mesh.material);
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
@@ -199,12 +273,31 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         const material = original.isMeshStandardMaterial ? original.clone() : new THREE.MeshStandardMaterial({ color: original.color || 0xc5c2bc, map: original.map, roughness: .65, side: original.side });
         records.push({ key: `${mesh.uuid}:${index}`, mesh, index, original: material.clone(), material, uv: !!mesh.geometry.attributes.uv, colorCanvas: null, normalCanvas: null, ormCanvas: null, ormTexture: null, aoCanvas: null, ormBase: null, zoneLabels: null });
       });
+      added++;
     });
+    return added;
+  }
+  function fit(obj, name) {
+    unlockView(); disposeModel(); group.rotation.set(0, 0, 0); cut = null; activePlane = null; zones = null; assemblyParts = []; model = obj; modelName = name;
+    uvDown = !!obj.userData.workbenchUVDown;
+    const box = new THREE.Box3().setFromObject(obj), size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
+    if (!Number.isFinite(size.length()) || size.length() < 1e-8) throw new Error('模型没有可显示的网格。');
+    const scale = 1.85 / Math.max(size.x, size.y, size.z);
+    fitTransform = { center: center.clone(), scale };
+    const root = new THREE.Group();
+    root.name = name;
+    obj.position.sub(center); obj.scale.multiplyScalar(scale); obj.position.multiplyScalar(scale); obj.position.y += .95;
+    root.add(obj);
+    group.add(root); root.updateMatrixWorld(true);
+    const id = root.uuid;
+    assemblyParts.push({ id, name, root, isMain: true, fileName: name, sourceBlob: null, scale: 1, x: 0, y: 0, z: 0, rotY: 0 });
+    registerObjectMeshes(obj, name, id);
     fitView(); setRender(renderMode); emit();
     const missing = meshes.filter(m => !m.geometry.attributes.uv).length;
     if (missing) notify(`${missing} 个网格没有 UV，无法烘焙，请先展开 UV。`, true);
   }
-  async function loadFile(file) {
+  const toStableBlob = async file => (file instanceof Blob ? new Blob([await file.arrayBuffer()], { type: file.type || 'application/octet-stream' }) : null);
+  async function parseModelFile(file) {
     if (busy) throw new Error('请等当前操作完成。');
     if (file.size > 500 * 1024 * 1024) throw new Error('模型超过 500 MB，请先简化后再导入。');
     const extension = file.name.split('.').pop().toLowerCase();
@@ -214,8 +307,275 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       const object = extension === 'obj' ? await new OBJLoader().loadAsync(url) : extension === 'fbx' ? await new FBXLoader().loadAsync(url) : (await new GLTFLoader().loadAsync(url)).scene;
       object.userData.workbenchUVDown = extension === 'glb';
       if (extension === 'obj') object.traverse(m => { if (m.isMesh) m.material = new THREE.MeshStandardMaterial({ color: 0xc5c2bc, roughness: .65 }); });
-      fit(object, file.name.replace(/\.[^.]+$/, '')); notify(`已导入 ${file.name}`); return true;
-    } catch (error) { notify(`模型导入失败：${error.message}`, true); return false; } finally { URL.revokeObjectURL(url); }
+      return object;
+    } finally { URL.revokeObjectURL(url); }
+  }
+  async function loadFile(file) {
+    try {
+      const sourceBlob = await toStableBlob(file);
+      const object = await parseModelFile(file);
+      fit(object, file.name.replace(/\.[^.]+$/, ''));
+      if (assemblyParts[0]) {
+        assemblyParts[0].fileName = file.name;
+        assemblyParts[0].sourceBlob = sourceBlob;
+      }
+      notify(`已导入 ${file.name}`); return true;
+    } catch (error) { notify(`模型导入失败：${error.message}`, true); return false; }
+  }
+  /** 追加独立部件模型用于拼装：自动居中归一化到自身枢轴，支持独立调比例、位移与旋转。 */
+  async function appendFile(file) {
+    if (!model) return loadFile(file);
+    assertUnlocked();
+    try {
+      const sourceBlob = await toStableBlob(file);
+      const object = await parseModelFile(file);
+      const partName = file.name.replace(/\.[^.]+$/, '');
+      const box = new THREE.Box3().setFromObject(object), size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
+      if (!Number.isFinite(size.length()) || size.length() < 1e-8) throw new Error('追加的文件中没有可显示的网格。');
+      // 将新部件居中到自身几何中心并归一化到 0.65m 初始尺寸（方便直接看出并拉滑块调比例）
+      const initScale = 0.65 / Math.max(size.x, size.y, size.z);
+      object.position.sub(center); object.scale.multiplyScalar(initScale); object.position.multiplyScalar(initScale);
+      const pivot = new THREE.Group();
+      pivot.name = `${partName}_pivot`;
+      pivot.add(object);
+      const mainRotY = assemblyParts.find(p => p.isMain)?.root?.rotation?.y || 0;
+      const defaultRotDeg = Math.round(THREE.MathUtils.radToDeg(mainRotY));
+      pivot.rotation.y = mainRotY;
+      const root = new THREE.Group();
+      root.name = partName;
+      root.position.set(0, 1.35, 0);
+      root.add(pivot);
+      group.add(root);
+      root.updateMatrixWorld(true);
+      const id = root.uuid;
+      const added = registerObjectMeshes(object, partName, id);
+      if (!added) { group.remove(root); throw new Error('追加的文件中没有可显示的网格。'); }
+      assemblyParts.push({ id, name: partName, root, pivot, isMain: false, fileName: file.name, sourceBlob, mirroredFromId: null, scale: 1, scaleZ: 1, trimBottom: 0, x: 0, y: 1.35, z: 0, rotX: 0, rotY: defaultRotDeg, rotZ: 0 });
+      setRender(renderMode);
+      emit();
+      notify(`已追加部件「${partName}」，可在左侧调整比例、厚度、位置和朝向。`);
+      return id;
+    } catch (error) { notify(`追加部件失败：${error.message}`, true); return false; }
+  }
+  /** 无损裁切部件底部多余接口（如独立头部的宽锁骨底座），真正过滤三角形索引并支持实时还原。 */
+  function applyPartTrimBottom(part, ratio) {
+    const r = Math.max(0, Math.min(0.45, Number(ratio) || 0));
+    part.trimBottom = r;
+    const partMeshes = meshes.filter(m => m.userData.assemblyId === part.id);
+    for (const m of partMeshes) {
+      const g = m.geometry;
+      const pos = g.attributes.position;
+      if (!pos) continue;
+      if (!m.userData.origTrimIndex) {
+        const idxArr = g.index ? new Uint32Array(g.index.array) : Uint32Array.from({ length: pos.count }, (_, i) => i);
+        let minY = Infinity, maxY = -Infinity;
+        for (let i = 0; i < pos.count; i++) { const y = pos.getY(i); if (y < minY) minY = y; if (y > maxY) maxY = y; }
+        m.userData.origTrimIndex = idxArr;
+        m.userData.origTrimGroups = g.groups.map(gr => ({ ...gr }));
+        m.userData.origTrimYBounds = [minY, maxY];
+      }
+      const orig = m.userData.origTrimIndex;
+      if (r <= 1e-4) {
+        g.setIndex(new THREE.BufferAttribute(orig, 1));
+        g.clearGroups();
+        for (const gr of m.userData.origTrimGroups) g.addGroup(gr.start, gr.count, gr.materialIndex);
+        continue;
+      }
+      const [minY, maxY] = m.userData.origTrimYBounds;
+      const cutY = minY + (maxY - minY) * r;
+      const groups = m.userData.origTrimGroups.length ? m.userData.origTrimGroups : [{ start: 0, count: orig.length, materialIndex: 0 }];
+      const kept = [];
+      const nextGroups = [];
+      for (const gr of groups) {
+        const start = kept.length;
+        for (let t = gr.start; t < gr.start + gr.count; t += 3) {
+          const a = orig[t], b = orig[t + 1], c = orig[t + 2];
+          if ((pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3 >= cutY) {
+            kept.push(a, b, c);
+          }
+        }
+        if (kept.length > start && m.userData.origTrimGroups.length) {
+          nextGroups.push({ start, count: kept.length - start, materialIndex: gr.materialIndex });
+        }
+      }
+      g.setIndex(new THREE.BufferAttribute(new Uint32Array(kept), 1));
+      g.clearGroups();
+      for (const gr of nextGroups) g.addGroup(gr.start, gr.count, gr.materialIndex);
+    }
+  }
+  function getAssemblyParts() {
+    return assemblyParts.map(({ id, name, isMain, scale, scaleZ = 1, trimBottom = 0, x, y, z, rotX = 0, rotY = 0, rotZ = 0 }) => ({ id, name, isMain, scale, scaleZ, trimBottom, x, y, z, rotX, rotY, rotZ }));
+  }
+  /** 调整指定拼装部件的比例、前后厚度（世界 Z 轴）、底部接口裁切、位置或三轴贴合旋转。 */
+  function setAssemblyTransform(id, patch = {}) {
+    assertUnlocked();
+    const part = assemblyParts.find(p => p.id === id);
+    if (!part) return null;
+    if (patch.scale != null) part.scale = Math.max(0.05, Math.min(3.5, Number(patch.scale) || 1));
+    if (patch.scaleZ != null) part.scaleZ = Math.max(0.5, Math.min(2.0, Number(patch.scaleZ) || 1));
+    if (patch.x != null) part.x = Math.max(-2.5, Math.min(2.5, Number(patch.x) || 0));
+    if (patch.y != null) part.y = Math.max(-1.0, Math.min(3.0, Number(patch.y) || 0));
+    if (patch.z != null) part.z = Math.max(-2.5, Math.min(2.5, Number(patch.z) || 0));
+    if (patch.rotX != null) part.rotX = Math.max(-90, Math.min(90, Number(patch.rotX) || 0));
+    if (patch.rotY != null) part.rotY = Math.max(-180, Math.min(180, Number(patch.rotY) || 0));
+    if (patch.rotZ != null) part.rotZ = Math.max(-90, Math.min(90, Number(patch.rotZ) || 0));
+    if (patch.trimBottom != null) applyPartTrimBottom(part, patch.trimBottom);
+    const sz = part.scaleZ ?? 1, rx = part.rotX ?? 0, rz = part.rotZ ?? 0;
+    part.root.scale.set(part.scale, part.scale, part.scale * sz);
+    part.root.position.set(part.x, part.y, part.z);
+    if (part.pivot) {
+      part.root.rotation.set(THREE.MathUtils.degToRad(rx), 0, THREE.MathUtils.degToRad(rz));
+      part.pivot.rotation.y = THREE.MathUtils.degToRad(part.rotY);
+    } else {
+      part.root.rotation.set(THREE.MathUtils.degToRad(rx), THREE.MathUtils.degToRad(part.rotY), THREE.MathUtils.degToRad(rz));
+    }
+    part.root.updateMatrixWorld(true);
+    return { id: part.id, scale: part.scale, scaleZ: sz, trimBottom: part.trimBottom ?? 0, x: part.x, y: part.y, z: part.z, rotX: rx, rotY: part.rotY, rotZ: rz };
+  }
+  /** 一键将指定部件底面贴齐主模型顶部中心（拼装头部、顶饰时最常用）。 */
+  function snapAssemblyToTop(id) {
+    assertUnlocked();
+    const main = assemblyParts.find(p => p.isMain);
+    const part = assemblyParts.find(p => p.id === id);
+    if (!main || !part || part.isMain) return null;
+    const mainBox = new THREE.Box3().setFromObject(main.root);
+    const partBox = new THREE.Box3().setFromObject(part.root);
+    const mainCenter = mainBox.getCenter(new THREE.Vector3());
+    const partHalfY = (partBox.max.y - partBox.min.y) / 2;
+    return setAssemblyTransform(id, { x: mainCenter.x, y: mainBox.max.y + partHalfY - 0.02, z: mainCenter.z });
+  }
+  /** 标准装备插槽一键吸附：优先读取主模型真实骨骼（Mixamo/UE5/Unity/Rigify/CC），无骨骼则按标准人形比例自动定位。 */
+  function snapAssemblyToSocket(id, socket) {
+    assertUnlocked();
+    const main = assemblyParts.find(p => p.isMain);
+    const part = assemblyParts.find(p => p.id === id);
+    if (!main || !part || part.isMain) return null;
+    const mainBox = new THREE.Box3().setFromObject(main.root);
+    const size = mainBox.getSize(new THREE.Vector3());
+    const center = mainBox.getCenter(new THREE.Vector3());
+    const H = Math.max(0.5, size.y), D = Math.max(0.15, size.z);
+    // 兼容主流骨骼命名规范（按优先级数组：肩甲优先吸附大臂肩关节 UpperArm/LeftArm，其次再回退锁骨 Shoulder/Clavicle）
+    const BONE_PATTERNS = {
+      head: [/(?:^|[:_\-\s])head(?:$|[:_\-\s])/i],
+      shoulderL: [
+        /(?:left|l)[_\-\s.]*(?:upperarm|arm)(?:$|[:_\-\s])/i,
+        /(?:upperarm|arm)[_\-\s.]*l$/i,
+        /(?:left|l)[_\-\s.]*(?:shoulder|clavicle)/i,
+        /(?:shoulder|clavicle)[_\-\s.]*l$/i,
+      ],
+      chest: [/(?:spine.?2|upperchest|chest)(?:$|[:_\-\s])/i],
+      waist: [/(?:hips|pelvis|spine)(?:$|[:_\-\s])/i],
+      wristL: [/(?:left|l)[_\-\s.]*(?:forearm|lowerarm|wrist)/i, /(?:forearm|lowerarm|wrist)[_\-\s.]*l$/i],
+      handR: [/(?:right|r)[_\-\s.]*hand/i, /hand[_\-\s.]*r$/i],
+    };
+    const bones = [];
+    main.root.traverse(o => { if (o.isBone) bones.push(o); });
+    const matchBone = pats => {
+      if (!pats?.length) return null;
+      for (const pat of pats) {
+        const b = bones.find(x => pat.test(x.name || ''));
+        if (b) {
+          const wp = new THREE.Vector3();
+          b.getWorldPosition(wp);
+          return group.worldToLocal(wp);
+        }
+      }
+      return null;
+    };
+    const bp = matchBone(BONE_PATTERNS[socket]);
+    const presets = {
+      head:      { x: bp?.x ?? center.x, y: bp ? bp.y + H * 0.04 : mainBox.max.y - H * 0.05, z: bp?.z ?? center.z, scale: (H * 0.22) / 0.65, rotX: 0, rotZ: 0 },
+      shoulderL: { x: bp ? bp.x + H * 0.03 : center.x + H * 0.13, y: bp ? bp.y + H * 0.02 : mainBox.min.y + H * 0.82, z: bp?.z ?? center.z, scale: (H * 0.18) / 0.65, rotX: 0, rotZ: -10 },
+      chest:     { x: bp?.x ?? center.x, y: bp?.y ?? (mainBox.min.y + H * 0.72), z: (bp?.z ?? center.z) + D * 0.28, scale: (H * 0.26) / 0.65, rotX: 0, rotZ: 0 },
+      waist:     { x: bp?.x ?? center.x, y: bp?.y ?? (mainBox.min.y + H * 0.56), z: (bp?.z ?? center.z) + D * 0.25, scale: (H * 0.22) / 0.65, rotX: 0, rotZ: 0 },
+      wristL:    { x: bp?.x ?? (center.x + H * 0.26), y: bp?.y ?? (mainBox.min.y + H * 0.58), z: bp?.z ?? center.z, scale: (H * 0.14) / 0.65, rotX: 0, rotZ: -35 },
+      handR:     { x: bp?.x ?? (center.x - H * 0.34), y: bp?.y ?? (mainBox.min.y + H * 0.48), z: bp?.z ?? center.z, scale: (H * 0.38) / 0.65, rotX: 0, rotZ: 0 },
+    };
+    const p = presets[socket];
+    if (!p) return null;
+    const res = setAssemblyTransform(id, p);
+    notify(`已按${bp ? '模型骨骼' : '标准人形比例'}吸附到「${{ head: '头部', shoulderL: '左肩', chest: '胸前', waist: '腰间', wristL: '左腕', handR: '右手' }[socket]}」，可继续微调贴合。`);
+    return { ...res, usedBone: !!bp };
+  }
+  /** 左右镜像复制一个拼装部件（翻转顶点 X 与三角形绕序，确保导进 UE5/Unity 无负缩放法线翻转问题）。 */
+  function mirrorAssemblyPart(id) {
+    assertUnlocked();
+    const part = assemblyParts.find(p => p.id === id && !p.isMain);
+    if (!part) throw new Error('请先选择一个已追加的部件再执行镜像复制。');
+    const cloneRoot = new THREE.Group();
+    const mirrorName = `${part.name}_镜像`;
+    cloneRoot.name = mirrorName;
+    const srcObject = (part.pivot ? part.pivot.children[0] : part.root.children[0]);
+    const inner = srcObject?.clone(true);
+    if (!inner) throw new Error('该部件没有可复制的网格。');
+    inner.traverse(m => {
+      if (!m.isMesh) return;
+      const g = m.geometry.clone();
+      const pos = g.attributes.position;
+      for (let i = 0; i < pos.count; i++) pos.setX(i, -pos.getX(i));
+      pos.needsUpdate = true;
+      if (g.attributes.normal) {
+        const n = g.attributes.normal;
+        for (let i = 0; i < n.count; i++) n.setX(i, -n.getX(i));
+        n.needsUpdate = true;
+      }
+      if (g.index) {
+        const idx = g.index.array;
+        for (let i = 0; i < idx.length; i += 3) { const t = idx[i + 1]; idx[i + 1] = idx[i + 2]; idx[i + 2] = t; }
+        g.index.needsUpdate = true;
+      } else {
+        // 非索引几何体逐三角形交换第 2、3 顶点
+        for (const attr of Object.values(g.attributes)) {
+          const item = attr.itemSize;
+          for (let i = 0; i < pos.count; i += 3) {
+            for (let k = 0; k < item; k++) {
+              const a = (i + 1) * item + k, b = (i + 2) * item + k;
+              const tmp = attr.array[a]; attr.array[a] = attr.array[b]; attr.array[b] = tmp;
+            }
+          }
+          attr.needsUpdate = true;
+        }
+      }
+      g.deleteAttribute('tangent');
+      m.geometry = g;
+      m.material = Array.isArray(m.material) ? m.material.map(x => x.clone()) : m.material.clone();
+      m.name = mirrorName;
+    });
+    inner.position.x = -inner.position.x;
+    const clonePivot = new THREE.Group();
+    clonePivot.name = `${mirrorName}_pivot`;
+    clonePivot.add(inner);
+    const next = { scale: part.scale, scaleZ: part.scaleZ ?? 1, trimBottom: 0, x: -part.x, y: part.y, z: part.z, rotX: part.rotX ?? 0, rotY: -part.rotY, rotZ: -(part.rotZ ?? 0) };
+    clonePivot.rotation.y = THREE.MathUtils.degToRad(next.rotY);
+    cloneRoot.add(clonePivot);
+    cloneRoot.rotation.set(THREE.MathUtils.degToRad(next.rotX), 0, THREE.MathUtils.degToRad(next.rotZ));
+    cloneRoot.scale.set(next.scale, next.scale, next.scale * next.scaleZ);
+    cloneRoot.position.set(next.x, next.y, next.z);
+    group.add(cloneRoot);
+    cloneRoot.updateMatrixWorld(true);
+    const newId = cloneRoot.uuid;
+    registerObjectMeshes(inner, mirrorName, newId);
+    assemblyParts.push({ id: newId, name: mirrorName, root: cloneRoot, pivot: clonePivot, isMain: false, fileName: null, sourceBlob: null, mirroredFromId: part.id, ...next });
+    setRender(renderMode);
+    emit();
+    notify(`已左右镜像复制「${mirrorName}」。`);
+    return newId;
+  }
+  /** 移除一个已追加的拼装部件及其关联网格和记录。 */
+  function removeAssemblyPart(id) {
+    assertUnlocked();
+    const idx = assemblyParts.findIndex(p => p.id === id && !p.isMain);
+    if (idx < 0) return false;
+    const [part] = assemblyParts.splice(idx, 1);
+    group.remove(part.root);
+    const removedMeshes = new Set(meshes.filter(m => m.userData.assemblyId === id));
+    meshes = meshes.filter(m => !removedMeshes.has(m));
+    records.filter(r => removedMeshes.has(r.mesh)).forEach(r => { r.canvasTexture?.dispose(); r.normalTexture?.dispose(); r.ormTexture?.dispose(); r.emissiveTexture?.dispose(); r.material.dispose(); });
+    records = records.filter(r => !removedMeshes.has(r.mesh));
+    removedMeshes.forEach(m => m.geometry.dispose());
+    setRender(renderMode);
+    emit();
+    return true;
   }
   function drawOriginal(record, channel, canvas) {
     const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -230,9 +590,10 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       if (channel === 'color' && record.original.color.getHex() !== 0xffffff) { ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = `#${record.original.color.getHexString()}`; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.globalCompositeOperation = 'source-over'; }
     }
   }
-  function recompose() {
+  function recompose({ channels = ['color', 'normal', 'emissive'], forceORM = false } = {}) {
+    const chSet = Array.isArray(channels) ? channels : [channels];
     for (const record of records) {
-      for (const channel of ['color', 'normal', 'emissive']) {
+      for (const channel of chSet) {
         const relevant = layers.filter(l => l.channel === channel && l.visible && l.entries.some(e => e.key === record.key));
         const shaded = channel === 'color' && record.shadeCanvas && shadeOptions.on;
         const materialSlot = { color: 'map', normal: 'normalMap', emissive: 'emissiveMap' }[channel];
@@ -276,17 +637,49 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         record.material.needsUpdate = true;
       }
     }
-    records.forEach(composeORM);
+    // 普通投射/显隐切换时按需跳过无变化的 4K CPU ORM 合成，消除卡顿
+    const needORM = forceORM || (chSet.includes('color') && !!(zones && ormOptions.useZones && ormOptions.wear > 0));
+    if (needORM) records.forEach(composeORM);
     setRender(renderMode); emit();
   }
   function flipCanvas(canvas) {
     const t = canvasOf(canvas.width); t.height = canvas.height; t.getContext('2d').drawImage(canvas, 0, 0);
     const ctx = canvas.getContext('2d'); ctx.save(); ctx.setTransform(1, 0, 0, -1, 0, canvas.height); ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(t, 0, 0); ctx.restore(); t.width = t.height = 0;
   }
-  function thumbnail(source) { const c = canvasOf(96); c.getContext('2d').drawImage(source, 0, 0, 96, 96); return c.toDataURL(); }
-  function addLayer(entries, channel, name, blend = false) {
-    pushHistory(); layers.push({ id: crypto.randomUUID(), name, channel, visible: true, opacity: 1, blend, thumbnail: thumbnail(pending?.image || entries[0].canvas), entries });
-    recompose();
+  /** 将源图或画布按 contain 比例无裁切绘制为指定尺寸缩略图。 */
+  function thumbnail(source, size = 128) {
+    const c = canvasOf(size), ctx = c.getContext('2d');
+    const sw = source?.naturalWidth || source?.videoWidth || source?.width || 0;
+    const sh = source?.naturalHeight || source?.videoHeight || source?.height || 0;
+    if (sw > 0 && sh > 0) {
+      const scale = Math.min(size / sw, size / sh);
+      const dw = sw * scale, dh = sh * scale;
+      ctx.drawImage(source, (size - dw) / 2, (size - dh) / 2, dw, dh);
+    } else if (source) {
+      ctx.drawImage(source, 0, 0, size, size);
+    }
+    const url = c.toDataURL('image/png');
+    c.width = c.height = 0;
+    return url;
+  }
+  /** 合并图层下全部材质/分件 UV 画布，避免首块透明导致缩略图或预览为空白，并匹配模型 UV 垂直方向。 */
+  function composeEntriesPreview(entries, size = 128) {
+    const c = canvasOf(size), ctx = c.getContext('2d');
+    for (const entry of entries || []) {
+      if (entry?.canvas && entry.canvas.width > 0 && entry.canvas.height > 0) {
+        ctx.drawImage(entry.canvas, 0, 0, size, size);
+      }
+    }
+    if (uvDown) flipCanvas(c);
+    const url = c.toDataURL('image/png');
+    c.width = c.height = 0;
+    return url;
+  }
+  function addLayer(entries, channel, name, blend = false, { sourceImage = null, sourceUrl = null } = {}) {
+    pushHistory();
+    const thumb = sourceImage ? thumbnail(sourceImage, 128) : composeEntriesPreview(entries, 128);
+    layers.push({ id: crypto.randomUUID(), name, channel, visible: true, opacity: 1, blend, thumbnail: thumb, hasSource: !!sourceUrl, sourceUrl: sourceUrl || null, entries });
+    recompose({ channels: [channel] });
   }
   async function setTexture(url, options = {}) {
     const image = await imageOf(url); pending = { image, url, name: options.name || '导入图片', channel: options.channel || 'color' }; selectedChannel = pending.channel;
@@ -305,7 +698,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       const result = await bakeProjection({ renderer, meshes: bakeMeshes(projectionSnapshot), clipPlane: bakeClip(projectionSnapshot), camera: projectionSnapshot?.camera || camera, viewportAspect: projectionSnapshot?.aspect, image: pending.image, size, channel, scale, offsetX, offsetY, rotation, flipY, normalSpace, edgeFeather: edgeFeather || projectionSnapshot?.edgeFeather || 0 });
       const entries = result.map(e => ({ key: `${e.mesh.uuid}:${e.materialIndex}`, canvas: e.canvas }));
       if (!entries.length) throw new Error('没有可投射的 UV 网格。');
-      addLayer(entries, channel, `${channel === 'normal' ? '法线投射' : '颜色投射'} · ${pending.name}`, channel === 'normal' && normalBlend);
+      addLayer(entries, channel, `${channel === 'normal' ? '法线投射' : '颜色投射'} · ${pending.name}`, channel === 'normal' && normalBlend, { sourceImage: pending.image, sourceUrl: pending.url });
       notify(`已烘焙 ${size} × ${size} ${channel === 'normal' ? '法线' : '颜色'}贴图，可旋转模型检查。`);
     } catch (error) { throw explainGPUError(error, size); } finally { busy = false; releaseControls(); setRender(previousMode); }
   }
@@ -316,7 +709,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     if (channel === 'normal' && flipY) { const data = ctx.getImageData(0, 0, size, size); for (let i = 1; i < data.data.length; i += 4) data.data[i] = 255 - data.data[i]; ctx.putImageData(data, 0, 0); }
     const entries = records.filter(r => r.uv).map(r => ({ key: r.key, canvas }));
     if (!entries.length) throw new Error('模型没有 UV，请先展开 UV。');
-    addLayer(entries, channel, `${channel === 'normal' ? '法线 UV' : '颜色 UV'} · ${pending.name}`); notify('已按现有 UV 替换贴图。');
+    addLayer(entries, channel, `${channel === 'normal' ? '法线 UV' : '颜色 UV'} · ${pending.name}`, false, { sourceImage: pending.image, sourceUrl: pending.url }); notify('已按现有 UV 替换贴图。');
   }
   async function generateNormal({ size = 4096, strength = 2, flipY = false } = {}) {
     if (busy) throw new Error('请等当前操作完成。'); busy = true;
@@ -332,9 +725,71 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       addLayer(entries, 'normal', '由颜色亮度生成的法线'); notify('4K 法线图已生成并应用。可切换材质模式检查凹凸。');
     } finally { busy = false; }
   }
-  function getLayers() { return layers.map(({ entries, ...layer }) => layer); }
-  function setLayer(id, changes) { const l = layers.find(x => x.id === id); if (!l) return; pushHistory(); Object.assign(l, changes); recompose(); }
-  function deleteLayer(id) { pushHistory(); layers = layers.filter(l => l.id !== id); recompose(); }
+  /** 绕竖直 Y 轴旋转主模型（保持外层拼装坐标系始终与世界左右 X / 前后 Z 一致，避免校准朝向后镜像和位移错轴）。 */
+  function rotateModelY(deg) {
+    if (!model) throw new Error('请先导入模型。');
+    assertUnlocked();
+    const target = assemblyParts.find(p => p.isMain)?.root || group;
+    target.rotation.y += THREE.MathUtils.degToRad(Number(deg) || 0);
+    target.updateMatrixWorld(true);
+    emit();
+    return Math.round(THREE.MathUtils.radToDeg(target.rotation.y));
+  }
+  /** 将当前相机朝向设为模型的正面（+Z），并自动摆正到正视视角。 */
+  function setCurrentAsFront() {
+    if (!model) throw new Error('请先导入模型。');
+    assertUnlocked();
+    const dx = camera.position.x - controls.target.x;
+    const dz = camera.position.z - controls.target.z;
+    const yaw = Math.atan2(dx, dz);
+    const target = assemblyParts.find(p => p.isMain)?.root || group;
+    if (Number.isFinite(yaw)) {
+      target.rotation.y -= yaw;
+      target.updateMatrixWorld(true);
+    }
+    viewFrom('front');
+    emit();
+    return Math.round(THREE.MathUtils.radToDeg(target.rotation.y));
+  }
+  /** 从当前合成颜色贴图提取高频微表面法线，以 RNM 方式叠加在原法线之上。 */
+  async function overlayMicroNormal({ size = 4096, strength = 1.6 } = {}) {
+    if (!model) throw new Error('请先导入模型。');
+    if (busy) throw new Error('请等当前操作完成。');
+    checkBakeSize(renderer, size); ensureMemory(size, 'bake');
+    busy = true;
+    try {
+      const entries = [];
+      for (const record of records.filter(r => r.uv)) {
+        const source = canvasOf(size);
+        if (record.colorCanvas && layers.some(l => l.channel === 'color' && l.visible)) source.getContext('2d').drawImage(record.colorCanvas, 0, 0, size, size);
+        else drawOriginal(record, 'color', source);
+        const canvas = await generateMicroNormalMap({ source, size, strength });
+        source.width = source.height = 0;
+        entries.push({ key: record.key, canvas });
+      }
+      if (!entries.length) throw new Error('当前模型没有可用 UV。');
+      pushHistory();
+      layers.push({ id: crypto.randomUUID(), name: '颜色微表面法线', channel: 'normal', visible: true, opacity: 0.85, blend: true, thumbnail: composeEntriesPreview(entries, 128), hasSource: false, sourceUrl: null, entries });
+      recompose({ channels: ['normal'] });
+      notify('已从当前颜色叠加高频微表面法线（保留原法线大结构）。');
+    } finally { busy = false; }
+  }
+  function getLayers() { return layers.map(({ entries, sourceUrl, ...layer }) => layer); }
+  /** 生成指定图层的完整预览（投射源图与全部材质 UV 映射合成图）。 */
+  function getLayerPreview(id, { size = 1024 } = {}) {
+    const layer = layers.find(x => x.id === id);
+    if (!layer) return null;
+    return {
+      id: layer.id,
+      name: layer.name,
+      channel: layer.channel,
+      hasSource: !!layer.sourceUrl,
+      sourceUrl: layer.sourceUrl || null,
+      uvUrl: composeEntriesPreview(layer.entries, size),
+    };
+  }
+  function setLayer(id, changes) { const l = layers.find(x => x.id === id); if (!l) return; pushHistory(); Object.assign(l, changes); recompose({ channels: [l.channel] }); }
+  function deleteLayer(id) { const target = layers.find(l => l.id === id); pushHistory(); layers = layers.filter(l => l.id !== id); recompose({ channels: target ? [target.channel] : ['color', 'normal', 'emissive'] }); }
   function undo() { if (!history.length) return; redoStack.push(layers.map(l => ({ ...l }))); layers = history.pop(); recompose(); }
   function redo() { if (!redoStack.length) return; history.push(layers.map(l => ({ ...l }))); layers = redoStack.pop(); recompose(); }
   function setProjection(mode) {
@@ -352,8 +807,8 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     // Disable tonemapping and IBL, render in flat/unlit mode: the AI must see and paint only albedo,
     // not PBR lighting. Otherwise the returned image has baked-in specular and shadows that get
     // lit a second time when projected back, causing whitening and ghosting.
-    const savedTone=renderer.toneMapping, savedEnv=scene.environment, savedEnvInt=scene.environmentIntensity;
-    renderer.toneMapping=THREE.NoToneMapping; scene.environment=null; scene.environmentIntensity=0;
+    const savedTone=renderer.toneMapping, savedEnv=scene.environment, savedEnvInt=scene.environmentIntensity, savedCompare=compareOriginal;
+    renderer.toneMapping=THREE.NoToneMapping; scene.environment=null; scene.environmentIntensity=0; compareOriginal=false;
     try {
       setRender('FLA');
       renderer.setPixelRatio(1);renderer.setSize(1536,1536,false);renderer.render(scene,targetCamera);
@@ -363,6 +818,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       const mask=renderer.domElement.toDataURL('image/png');renderer.setClearAlpha(clearAlpha);
       return {image,mask,camera:targetCamera,aspect:1,modelId:model.uuid,size:1536,clip:activePlane?.clone()??null,hidden:meshes.filter(m=>!m.visible).map(m=>m.uuid)};
     } finally {
+      compareOriginal=savedCompare;
       renderer.toneMapping=savedTone; scene.environment=savedEnv; scene.environmentIntensity=savedEnvInt;
       renderer.setPixelRatio(ratio);renderer.setSize(savedSize.x,savedSize.y,false);scene.background=background;grid.visible=visibleGrid;shadow.visible=visibleShadow;
       setRender(mode);
@@ -385,8 +841,15 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     left: { dir: [-1, 0, 0], up: [0, 1, 0] }, right: { dir: [1, 0, 0], up: [0, 1, 0] },
     top: { dir: [0, 1, 0], up: [0, 0, -1] }, bottom: { dir: [0, -1, 0], up: [0, 0, 1] },
   };
+  /** 计算当前可见部件的紧密包围盒（单独编辑某一分件时自动满帧取景，提升 4K 像素利用率）。 */
   function modelBounds() {
-    const box = new THREE.Box3().setFromObject(group);
+    const box = new THREE.Box3();
+    const visibleMeshes = meshes.filter(m => m.visible);
+    if (visibleMeshes.length) {
+      for (const m of visibleMeshes) box.expandByObject(m);
+    } else {
+      box.setFromObject(group);
+    }
     return { box, center: box.getCenter(new THREE.Vector3()), radius: box.getSize(new THREE.Vector3()).length() / 2 };
   }
   function faceCamera(face) {
@@ -435,6 +898,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         for (const e of result) {
           const key = `${e.mesh.uuid}:${e.materialIndex}`;
           let a = acc.get(key); if (!a) acc.set(key, a = { color: new Uint8ClampedArray(size * size * 4), weight: new Float32Array(size * size) });
+          if (channel === 'color') alignViewColors(a, e.data.data);
           (channel === 'emissive' ? accumulateMax : accumulateView)(a, e.data.data);
         }
       }
@@ -450,8 +914,8 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       if (!entries.length) throw new Error('没有可投射的 UV 网格。');
       pushHistory(); if (replaceId) layers = layers.filter(l => l.id !== replaceId);
       const id = crypto.randomUUID();
-      layers.push({ id, name: `${name} · ${usable.length} 面`, channel, visible: true, opacity: 1, blend: channel === 'normal' && normalBlend, thumbnail: thumbnail(entries[0].canvas), entries });
-      recompose();
+      layers.push({ id, name: `${name} · ${usable.length} 面`, channel, visible: true, opacity: 1, blend: channel === 'normal' && normalBlend, thumbnail: composeEntriesPreview(entries, 128), hasSource: false, sourceUrl: null, entries });
+      recompose({ channels: [channel] });
       notify(`已把 ${usable.length} 个视角合并烘焙到 ${size} × ${size} ${channel === 'normal' ? '法线' : '颜色'}贴图。`);
       return id;
     } catch (error) { throw explainGPUError(error, size); } finally { busy = false; setRender(previousMode); }
@@ -496,7 +960,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         report.push({ matched, total, sizes });
       }
       src.traverse(m => { if (m.isMesh) { m.geometry.dispose(); [].concat(m.material).forEach(x => { ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'].forEach(k => x[k]?.dispose()); x.dispose(); }); } });
-      recompose();
+      recompose({ forceORM: true });
       const r = report[0];
       notify(`已把原件贴图（${Object.entries(r.sizes).map(([k, v]) => `${{ color: '颜色', normal: '法线', orm: 'ORM' }[k]} ${v}`).join('、')}）转烘焙到当前 UV，输出 ${size}×${size}；三角形对应 ${r.matched}/${r.total}。`);
       return report;
@@ -543,14 +1007,16 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         r.shadeData = { size, curvature, ao };
         r.shadeCanvas = buildShadeCanvas({ size, curvature, ao, cavity: shadeOptions.cavity, edge: shadeOptions.edge });
       }
-      shadeOptions.on = true; recompose();
+      shadeOptions.on = true; recompose({ channels: ['color'], forceORM: true });
       notify(`已按模型形状加明暗（${size}×${size}）：凹处压暗、凸棱提亮，用时 ${((performance.now() - t) / 1000).toFixed(1)} 秒。`);
       return { ms: performance.now() - t };
     } catch (error) { throw explainGPUError(error, size); } finally { busy = false; }
   }
   // UV refinement: hand the current atlas to the image model, keep only its fine detail.
   function getUvSources({ channel = 'color', size = 2048 } = {}) {
-    return records.filter(r => r.uv).map(r => { const c = canvasOf(size);
+    const usable = records.filter(r => r.uv && r.mesh.visible && !r.mesh.userData.paintLocked);
+    if (!usable.length) throw new Error('没有可细化的未锁定可见部件。');
+    return usable.map(r => { const c = canvasOf(size);
       if (channel === 'color') { c.getContext('2d').drawImage(colorSource(r, size), 0, 0); }
       else { drawOriginal(r, 'normal', c); if (r.normalCanvas && layers.some(l => l.channel === 'normal' && l.visible)) c.getContext('2d').drawImage(r.normalCanvas, 0, 0, size, size); }
       return { key: r.key, image: c.toDataURL('image/png') }; });
@@ -571,8 +1037,8 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         kept += m.kept; skipped += m.skipped; cur.width = cur.height = ai.width = ai.height = 0;
       }
       if (!entries.length) throw new Error('没有可细化的 UV 贴图。');
-      pushHistory(); layers.push({ id: crypto.randomUUID(), name: channel === 'normal' ? 'UV 细化 · 法线' : 'UV 细化 · 颜色', channel, visible: true, opacity: 1, blend: false, thumbnail: thumbnail(entries[0].canvas), entries });
-      recompose();
+      pushHistory(); layers.push({ id: crypto.randomUUID(), name: channel === 'normal' ? 'UV 细化 · 法线' : 'UV 细化 · 颜色', channel, visible: true, opacity: 1, blend: false, thumbnail: composeEntriesPreview(entries, 128), hasSource: false, sourceUrl: null, entries });
+      recompose({ channels: [channel] });
       notify(`UV 细化完成：${kept} 块加了细节，${skipped} 块是大片平面已跳过（不会被乱画）。可调图层不透明度控制强弱。`);
       return { kept, skipped };
     } catch (error) { throw explainGPUError(error, size); } finally { busy = false; }
@@ -616,7 +1082,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   function setShadeOptions(patch) {
     Object.assign(shadeOptions, patch);
     if ('cavity' in patch || 'edge' in patch) for (const r of records) if (r.shadeData) r.shadeCanvas = buildShadeCanvas({ ...r.shadeData, cavity: shadeOptions.cavity, edge: shadeOptions.edge });
-    recompose(); return { ...shadeOptions };
+    recompose({ channels: ['color'] }); return { ...shadeOptions };
   }
   async function bakeAOMap({ size = ormOptions.size, samples = 96 } = {}) {
     if (busy) throw new Error('正在处理贴图，请稍候。');
@@ -624,7 +1090,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     try {
       const t = performance.now(), maps = await bakeAO({ renderer, meshes: meshes.filter(m => m.visible), size, samples });
       for (const r of records) if (maps.has(r.key)) r.aoCanvas = maps.get(r.key);
-      recompose(); notify(`已烘焙 ${size}×${size} AO（${samples} 个方向），用时 ${((performance.now() - t) / 1000).toFixed(1)} 秒。`);
+      recompose({ forceORM: true }); notify(`已烘焙 ${size}×${size} AO（${samples} 个方向），用时 ${((performance.now() - t) / 1000).toFixed(1)} 秒。`);
       return { size, ms: performance.now() - t };
     } catch (error) { throw explainGPUError(error, size); } finally { busy = false; }
   }
@@ -688,7 +1154,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       const share2 = keep.map(() => 0); zones.share.forEach((v, k) => share2[remap[k]] += v);
       zones = { features: zones.features, remap, centers: keep.map(i => zones.centers[i]), params: keep.map(i => ({ ...zones.params[i] })), share: share2 };
     }
-    labelZones(); recompose(); notify(`已按颜色分出 ${zones.params.length} 种材质，可逐个调整金属度和粗糙度。`);
+    labelZones(); recompose({ forceORM: true }); notify(`已按颜色分出 ${zones.params.length} 种材质，可逐个调整金属度和粗糙度。`);
     return getZones();
   }
   // Lightness plus strongly weighted chroma, so gold vs silver separates before light vs dark silver.
@@ -710,6 +1176,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         let best = 0; for (let k = 1; k < zoneCount; k++) if (votes[k] > votes[best]) best = k; clean[y * N + x] = best;
       }
       removeSmallIslands(clean, N, Math.round(N * N * .0004));
+      r.zoneSmall = { data: clean, size: N };
       const labels = new Uint8Array(size * size), s0 = N / size;
       for (let y = 0; y < size; y++) { const row = Math.floor(y * s0) * N; for (let x = 0; x < size; x++) labels[y * size + x] = clean[row + Math.floor(x * s0)]; }
       r.zoneLabels = labels;
@@ -732,16 +1199,20 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       if (members.length < minArea && border.size) { let best = -1, bc = -1; for (const [l, c] of border) if (c > bc) { bc = c; best = l; } for (const i of members) labels[i] = best; }
     }
   }
-  // How well an image matches this model's UV layout (0–1): high for a texture atlas, low for a view render.
-  async function uvMatchScore(url) {
-    const image = await imageOf(url); if (Math.abs(image.naturalWidth - image.naturalHeight) > 2) return 0;
+  // 评估图片与模型 UV 布局的吻合度（0–1）；兼容带接缝 padding 的标准 2 的幂次导出 UV 贴图。
+  async function uvMatchScore(url, name = '') {
+    const image = await imageOf(url);
+    const w = image.naturalWidth, h = image.naturalHeight;
+    if (Math.abs(w - h) > 2) return 0;
+    const isPow2UV = [1024, 2048, 4096, 8192].includes(w);
+    if (isPow2UV && /(?:^|[_\-\s])(basecolor|albedo|diffuse|normal|emissive|orm|roughness|metalness|uv|颜色|法线|自发光)(?:[_\-\s\.]|$)/i.test(String(name))) return 0.92;
     const N = 256, usable = records.filter(r => r.uv); if (!usable.length) return 0;
     const uvC = canvasOf(N), ux = uvC.getContext('2d'); for (const r of usable) ux.drawImage(uvMask(r, N), 0, 0);
     if (uvDown) flipCanvas(uvC);
     const um = ux.getImageData(0, 0, N, N).data, ic = canvasOf(N), ix = ic.getContext('2d'); ix.drawImage(image, 0, 0, N, N); const im = ix.getImageData(0, 0, N, N).data;
-    // Content = opaque and not the flat padding colour found in the corners.
     const bg = [im[0], im[1], im[2]]; let inter = 0, uni = 0;
     for (let i = 0; i < N * N; i++) { const p = i * 4, content = im[p + 3] > 20 && (Math.abs(im[p] - bg[0]) + Math.abs(im[p + 1] - bg[1]) + Math.abs(im[p + 2] - bg[2]) > 18 || im[p + 3] < 250 && im[p + 3] > 20), uvOn = um[p + 3] > 127; if (content && uvOn) inter++; if (content || uvOn) uni++; }
+    uvC.width = uvC.height = ic.width = ic.height = 0;
     return uni ? inter / uni : 0;
   }
   // Lights up one zone on the model (emissive overlay) so artists can see what a slider row controls.
@@ -781,19 +1252,45 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     drawORMBase(record, canvas);
     const ctx = canvas.getContext('2d'), im = ctx.getImageData(0, 0, size, size), p = im.data;
     let ao = null; if (record.aoCanvas) { const t = canvasOf(size); t.getContext('2d').drawImage(record.aoCanvas, 0, 0, size, size); ao = t.getContext('2d').getImageData(0, 0, size, size).data; t.width = t.height = 0; }
-    const labels = zones && ormOptions.useZones && record.zoneLabels?.length === size * size ? record.zoneLabels : null, params = zones?.params;
-    let col = null; if (labels && ormOptions.wear > 0) { const cc = colorSource(record, size); col = cc.getContext('2d').getImageData(0, 0, size, size).data; cc.width = cc.height = 0; }
+    const hasZones = !!(zones && ormOptions.useZones && (record.zoneSmall || record.zoneLabels?.length === size * size));
+    const params = zones?.params;
+    // 在 1024 分辨率上生成分区 Roughness(G) / Metalness(B) 并轻度柔化边界，再双线性放大到 4K，
+    // 消除硬标签最近邻放大导致的矩形马赛克反光块。
+    let zoneSoft = null;
+    if (hasZones && params) {
+      const zN = record.zoneSmall ? record.zoneSmall.size : 1024;
+      const zData = record.zoneSmall ? record.zoneSmall.data : null;
+      const smallC = canvasOf(zN), smallX = smallC.getContext('2d'), smallIm = smallX.createImageData(zN, zN), sd = smallIm.data;
+      const step = size / zN;
+      for (let y = 0; y < zN; y++) for (let x = 0; x < zN; x++) {
+        const idx = zData ? zData[y * zN + x] : record.zoneLabels[Math.floor(y * step) * size + Math.floor(x * step)];
+        const z = params[idx] || params[0];
+        const o = (y * zN + x) * 4;
+        sd[o] = 0;
+        sd[o + 1] = Math.round(Math.max(0, Math.min(1, z.rough)) * 255);
+        sd[o + 2] = Math.round(Math.max(0, Math.min(1, z.metal)) * 255);
+        sd[o + 3] = 255;
+      }
+      smallX.putImageData(smallIm, 0, 0);
+      const blurC = canvasOf(zN), blurX = blurC.getContext('2d');
+      blurX.filter = 'blur(2px)';
+      blurX.drawImage(smallC, 0, 0);
+      const upC = canvasOf(size), upX = upC.getContext('2d');
+      upX.imageSmoothingEnabled = true;
+      upX.imageSmoothingQuality = 'high';
+      upX.drawImage(blurC, 0, 0, size, size);
+      zoneSoft = upX.getImageData(0, 0, size, size).data;
+      smallC.width = smallC.height = blurC.width = blurC.height = upC.width = upC.height = 0;
+    }
+    let col = null; if (zoneSoft && ormOptions.wear > 0) { const cc = colorSource(record, size); col = cc.getContext('2d').getImageData(0, 0, size, size).data; cc.width = cc.height = 0; }
     for (let i = 0, q = 0; q < p.length; i++, q += 4) {
       if (ao) { const v = ao[q] / 255; p[q] = 255 * Math.pow(1 - (1 - v) * Math.min(1, ormOptions.aoStrength), Math.max(1, ormOptions.aoStrength)); }
-      // Zones pull the generator's per-texel values toward the chosen material, keeping their micro variation.
-      if (labels) { const z = params[labels[i]], k = ormOptions.zoneStrength;
-        // Metal is binary per material in real PBR: snap to the zone value, keep only roughness micro-variation.
-        p[q + 2] = z.metal * 255 * k + p[q + 2] * (1 - k) * (z.metal > .5 ? 1 : .2);
+      if (zoneSoft) {
+        const zRough = zoneSoft[q + 1] / 255, zMetal = zoneSoft[q + 2] / 255, k = ormOptions.zoneStrength;
+        p[q + 2] = zMetal * 255 * k + p[q + 2] * (1 - k) * (zMetal > .5 ? 1 : .2);
         const detail = (p[q + 1] - 128) * .35;
-        // Colour-driven micro variation: darker albedo reads as worn/dirty, so slightly rougher.
         const lum = col ? (col[q] * .299 + col[q + 1] * .587 + col[q + 2] * .114) / 255 : .5;
-        p[q + 1] = Math.max(0, Math.min(255, z.rough * 255 + detail * (1 - k * .5) + (.5 - lum) * 60 * ormOptions.wear));
-        // Cavities collect grime: occluded texels get rougher.
+        p[q + 1] = Math.max(0, Math.min(255, zRough * 255 + detail * (1 - k * .5) + (.5 - lum) * 60 * ormOptions.wear));
         if (ao) p[q + 1] = Math.min(255, p[q + 1] + (255 - ao[q]) * .25 * (.4 + ormOptions.wear));
       }
       p[q + 3] = 255;
@@ -861,26 +1358,315 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     return { size, sourceSizes };
   }
   async function exportGLB() {
-    const mode = renderMode; setRender('MAT');
-    try { const data = await new GLTFExporter().parseAsync(group, { binary: true, onlyVisible: false }); download(new Blob([data], { type: 'model/gltf-binary' }), `${modelName}-已贴图.glb`); notify('已导出包含颜色和法线贴图的 GLB。'); } finally { setRender(mode); }
+    const mode = renderMode, savedCompare = compareOriginal;
+    compareOriginal = false; setRender('MAT');
+    try { const data = await new GLTFExporter().parseAsync(group, { binary: true, onlyVisible: false }); download(new Blob([data], { type: 'model/gltf-binary' }), `${modelName}-已贴图.glb`); notify('已导出包含颜色和法线贴图的 GLB。'); } finally { compareOriginal = savedCompare; setRender(mode); }
   }
+
+  /** 将锁定的生成视角快照序列化为纯 JSON，供 IndexedDB 持久化存储。 */
+  function serializeSnapshot(snapshot) {
+    if (!snapshot?.camera) return null;
+    const cam = snapshot.camera;
+    return {
+      isOrthographic: !!cam.isOrthographicCamera,
+      position: cam.position.toArray(),
+      quaternion: cam.quaternion.toArray(),
+      fov: cam.fov ?? 36,
+      aspect: snapshot.aspect ?? cam.aspect ?? 1,
+      left: cam.left ?? -1,
+      right: cam.right ?? 1,
+      top: cam.top ?? 1,
+      bottom: cam.bottom ?? -1,
+      near: cam.near ?? 0.01,
+      far: cam.far ?? 100,
+      zoom: cam.zoom ?? 1,
+      size: snapshot.size || 1536,
+      edgeFeather: snapshot.edgeFeather || 0,
+      clip: snapshot.clip ? { normal: snapshot.clip.normal.toArray(), constant: snapshot.clip.constant } : null,
+      hiddenIdx: (snapshot.hidden || []).map(uuid => meshes.findIndex(m => m.uuid === uuid)).filter(i => i >= 0),
+    };
+  }
+
+  /** 将持久化保存的快照 JSON 还原为绑定到当前模型实例的视角锁定对象。 */
+  function deserializeSnapshot(raw) {
+    if (!raw || !model) return null;
+    const cam = raw.isOrthographic
+      ? new THREE.OrthographicCamera(raw.left ?? -1, raw.right ?? 1, raw.top ?? 1, raw.bottom ?? -1, raw.near ?? 0.01, raw.far ?? 100)
+      : new THREE.PerspectiveCamera(raw.fov ?? 36, raw.aspect ?? 1, raw.near ?? 0.01, raw.far ?? 100);
+    cam.position.fromArray(raw.position || [0, 1.05, 3.7]);
+    cam.quaternion.fromArray(raw.quaternion || [0, 0, 0, 1]);
+    cam.zoom = raw.zoom ?? 1;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld(true);
+    const clip = raw.clip ? new THREE.Plane(new THREE.Vector3(...raw.clip.normal), raw.clip.constant) : null;
+    const hidden = (raw.hiddenIdx || []).map(idx => meshes[idx]?.uuid).filter(Boolean);
+    return { camera: cam, aspect: raw.aspect ?? 1, modelId: model.uuid, size: raw.size || 1536, edgeFeather: raw.edgeFeather || 0, clip, hidden };
+  }
+
+  async function blobToCanvas(blob, width, height) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await imageOf(url);
+      const w = width || img.naturalWidth || 1024;
+      const h = height || img.naturalHeight || 1024;
+      const c = canvasOf(w);
+      c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      return c;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  const blobToDataUrlInline = blob => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取缓存源图失败。'));
+    reader.readAsDataURL(blob);
+  });
+
+  /** 导出当前 3D 场景、拼装部件、图层与材质状态的序列化视图，用于增量本地暂存。 */
+  function getSessionData() {
+    if (!model) return { model: null, layers: [] };
+    const mainRoot = assemblyParts.find(p => p.isMain)?.root;
+    const mainRotYDeg = mainRoot ? THREE.MathUtils.radToDeg(mainRoot.rotation.y) : 0;
+    const parts = assemblyParts.map(p => ({
+      id: p.id,
+      name: p.name,
+      isMain: !!p.isMain,
+      fileName: p.fileName || null,
+      sourceBlob: p.sourceBlob || null,
+      mirroredFromId: p.mirroredFromId || null,
+      scale: p.scale ?? 1,
+      scaleZ: p.scaleZ ?? 1,
+      trimBottom: p.trimBottom ?? 0,
+      x: p.x ?? 0,
+      y: p.y ?? 0,
+      z: p.z ?? 0,
+      rotX: p.rotX ?? 0,
+      rotY: p.rotY ?? 0,
+      rotZ: p.rotZ ?? 0,
+    }));
+    const meshStates = meshes.map(m => ({ visible: m.visible, locked: !!m.userData.paintLocked }));
+    const auxRecords = records.map((r, recordIdx) => {
+      if (!r.aoCanvas && !r.ormBase) return null;
+      return { recordIdx, aoCanvas: r.aoCanvas || null, ormBase: r.ormBase || null };
+    }).filter(Boolean);
+    const shadeRecord = records.find(r => r.shadeCanvas);
+    const sessionLayers = layers.map(l => ({
+      id: l.id,
+      name: l.name,
+      channel: l.channel,
+      visible: l.visible !== false,
+      opacity: l.opacity ?? 1,
+      blend: !!l.blend,
+      hasSource: !!l.hasSource,
+      sourceUrl: l.sourceUrl || null,
+      entries: (l.entries || []).map(e => {
+        const recordIdx = records.findIndex(r => r.key === e.key);
+        if (recordIdx < 0 || !e.canvas || !e.canvas.width || !e.canvas.height) return null;
+        return { recordIdx, width: e.canvas.width, height: e.canvas.height, canvas: e.canvas };
+      }).filter(Boolean),
+    }));
+    return {
+      model: {
+        name: modelName,
+        mainRotYDeg,
+        parts,
+        meshStates,
+        cut: cut ? { ...cut } : null,
+        camera: {
+          isOrthographic: !!camera.isOrthographicCamera,
+          position: camera.position.toArray(),
+          target: controls.target.toArray(),
+          zoom: camera.zoom ?? 1,
+        },
+        renderMode,
+        emissiveStrength,
+        normalStrength,
+        shadeOptions: { ...shadeOptions },
+        ormOptions: { ...ormOptions },
+        shadeSize: shadeRecord?.shadeCanvas?.width || null,
+        auxRecords,
+      },
+      layers: sessionLayers,
+    };
+  }
+
+  /** 从本地快照元数据与 Blob 集合完整重建场景模型、部件、图层画布、切面与相机姿态。 */
+  async function restoreSession(meta, blobsMap) {
+    const modelMeta = meta?.model;
+    if (!modelMeta?.blobKey) return false;
+    const mainBlob = blobsMap?.get?.(modelMeta.blobKey);
+    if (!mainBlob) return false;
+
+    const mainFile = new File([mainBlob], modelMeta.fileName || `${modelMeta.name || 'model'}.glb`, { type: mainBlob.type || 'application/octet-stream' });
+    const loaded = await loadFile(mainFile);
+    if (!loaded) return false;
+
+    if (Number.isFinite(modelMeta.mainRotYDeg) && assemblyParts[0]?.root) {
+      assemblyParts[0].root.rotation.y = THREE.MathUtils.degToRad(modelMeta.mainRotYDeg);
+      assemblyParts[0].root.updateMatrixWorld(true);
+    }
+
+    const partIdMap = new Map();
+    const mainOldPart = (modelMeta.parts || []).find(p => p.isMain);
+    if (mainOldPart && assemblyParts[0]) partIdMap.set(mainOldPart.id, assemblyParts[0].id);
+
+    for (const p of (modelMeta.parts || []).filter(x => !x.isMain)) {
+      let newId = null;
+      if (p.mirroredFromId && partIdMap.has(p.mirroredFromId)) {
+        newId = mirrorAssemblyPart(partIdMap.get(p.mirroredFromId));
+      } else if (p.blobKey && blobsMap?.get?.(p.blobKey)) {
+        const partBlob = blobsMap.get(p.blobKey);
+        const partFile = new File([partBlob], p.fileName || `${p.name || 'part'}.glb`, { type: partBlob.type || 'application/octet-stream' });
+        newId = await appendFile(partFile);
+      }
+      if (newId) {
+        partIdMap.set(p.id, newId);
+        setAssemblyTransform(newId, {
+          scale: p.scale, scaleZ: p.scaleZ, trimBottom: p.trimBottom,
+          x: p.x, y: p.y, z: p.z, rotX: p.rotX, rotY: p.rotY, rotZ: p.rotZ,
+        });
+      }
+    }
+
+    (modelMeta.meshStates || []).forEach((st, idx) => {
+      if (!meshes[idx] || !st) return;
+      meshes[idx].visible = st.visible !== false;
+      meshes[idx].userData.paintLocked = !!st.locked;
+    });
+
+    if (modelMeta.shadeOptions) Object.assign(shadeOptions, modelMeta.shadeOptions);
+    if (modelMeta.ormOptions) Object.assign(ormOptions, modelMeta.ormOptions);
+    if (Number.isFinite(modelMeta.emissiveStrength)) emissiveStrength = modelMeta.emissiveStrength;
+    if (Number.isFinite(modelMeta.normalStrength)) normalStrength = modelMeta.normalStrength;
+    if (modelMeta.cut) {
+      cut = {
+        axis: ['x', 'y', 'z'].includes(modelMeta.cut.axis) ? modelMeta.cut.axis : 'x',
+        keep: modelMeta.cut.keep < 0 ? -1 : 1,
+        offset: Math.max(-.95, Math.min(.95, Number(modelMeta.cut.offset) || 0)),
+      };
+      applyClip();
+    }
+
+    for (const aux of modelMeta.auxBlobs || []) {
+      const r = records[aux.recordIdx];
+      if (!r) continue;
+      if (aux.aoBlobKey && blobsMap?.get?.(aux.aoBlobKey)) {
+        r.aoCanvas = await blobToCanvas(blobsMap.get(aux.aoBlobKey));
+      }
+      if (aux.ormBaseBlobKey && blobsMap?.get?.(aux.ormBaseBlobKey)) {
+        r.ormBase = await blobToCanvas(blobsMap.get(aux.ormBaseBlobKey));
+      }
+    }
+
+    if (modelMeta.shadeSize) {
+      for (const r of records.filter(x => x.uv)) {
+        const { curvature } = bakeVertexCurvature({ renderer, mesh: r.mesh, materialIndex: r.index, size: modelMeta.shadeSize });
+        let ao = null;
+        if (r.aoCanvas) {
+          const a = canvasOf(modelMeta.shadeSize);
+          a.getContext('2d').drawImage(r.aoCanvas, 0, 0, modelMeta.shadeSize, modelMeta.shadeSize);
+          const d = a.getContext('2d').getImageData(0, 0, modelMeta.shadeSize, modelMeta.shadeSize).data;
+          ao = new Uint8Array(modelMeta.shadeSize * modelMeta.shadeSize);
+          for (let i = 0; i < ao.length; i++) ao[i] = d[i * 4];
+          a.width = a.height = 0;
+        }
+        r.shadeData = { size: modelMeta.shadeSize, curvature, ao };
+        r.shadeCanvas = buildShadeCanvas({ size: modelMeta.shadeSize, curvature, ao, cavity: shadeOptions.cavity, edge: shadeOptions.edge });
+      }
+    }
+
+    const restoredLayers = [];
+    for (const lm of meta?.layers || []) {
+      const entries = [];
+      for (const em of lm.entries || []) {
+        const r = records[em.recordIdx];
+        const blob = em.blobKey ? blobsMap?.get?.(em.blobKey) : null;
+        if (!r || !blob) continue;
+        const canvas = await blobToCanvas(blob, em.width, em.height);
+        entries.push({ key: r.key, canvas });
+      }
+      if (!entries.length) continue;
+      let sourceUrl = null;
+      let thumb = null;
+      if (lm.sourceBlobKey && blobsMap?.get?.(lm.sourceBlobKey)) {
+        const srcBlob = blobsMap.get(lm.sourceBlobKey);
+        sourceUrl = await blobToDataUrlInline(srcBlob);
+        try { thumb = thumbnail(await imageOf(sourceUrl), 128); } catch { thumb = null; }
+      }
+      restoredLayers.push({
+        id: lm.id || crypto.randomUUID(),
+        name: lm.name || '贴图图层',
+        channel: lm.channel || 'color',
+        visible: lm.visible !== false,
+        opacity: lm.opacity ?? 1,
+        blend: !!lm.blend,
+        thumbnail: thumb || composeEntriesPreview(entries, 128),
+        hasSource: !!sourceUrl,
+        sourceUrl,
+        entries,
+      });
+    }
+    layers = restoredLayers;
+    history.length = 0;
+    redoStack = [];
+    recompose({ forceORM: true });
+
+    if (modelMeta.renderMode) setRender(modelMeta.renderMode);
+    if (modelMeta.camera) {
+      const cs = modelMeta.camera;
+      setProjection(cs.isOrthographic ? 'Orthographic' : 'Perspective');
+      if (Array.isArray(cs.position)) camera.position.fromArray(cs.position);
+      if (Array.isArray(cs.target)) controls.target.fromArray(cs.target);
+      if (Number.isFinite(cs.zoom)) camera.zoom = cs.zoom;
+      camera.updateProjectionMatrix();
+      camera.lookAt(controls.target);
+      controls.update();
+    }
+    emit();
+    return true;
+  }
+
+  /** 清空当前场景中的所有模型、部件、图层与切面，恢复干净空白工作区。 */
+  function clearModel() {
+    unlockView();
+    disposeModel();
+    model = null;
+    pending = null;
+    modelName = '未导入模型';
+    cut = null;
+    activePlane = null;
+    zones = null;
+    assemblyParts = [];
+    group.rotation.set(0, 0, 0);
+    compareOriginal = false;
+    fitView();
+    emit();
+  }
+
   // Start empty: the artist imports their own model.
   let ready = Promise.resolve();
   renderer.setAnimationLoop(() => {
-    if (busy) return;
+    // 页面隐藏在后台或忙于离线烘焙时跳过无意义的 WebGL 空转
+    if (busy || document.hidden) return;
     if (viewLock) { renderer.render(scene, framedCamera(viewLock.camera)); return; }
     controls.update(); renderer.render(scene, camera);
   });
-  return { ready, loadFile, setTexture, project, applyUV, generateNormal, setRender, setProjection, capture, captureForGeneration, getLayers, setLayer, deleteLayer, undo, redo, exportTexture, exportGLB, fitView,
+  return { ready, loadFile, appendFile, clearModel, getAssemblyParts, setAssemblyTransform, snapAssemblyToTop, snapAssemblyToSocket, mirrorAssemblyPart, removeAssemblyPart, setTexture, project, applyUV, generateNormal, setRender, setProjection, capture, captureForGeneration, getLayers, getLayerPreview, setLayer, deleteLayer, undo, redo, exportTexture, exportGLB, fitView, focusVisible,
+    getSessionData, restoreSession, serializeSnapshot, deserializeSnapshot,
     getModelShape: () => { if (!model) return null; const b = new THREE.Box3().setFromObject(group), sz = b.getSize(new THREE.Vector3());
-      const tall = sz.y > Math.max(sz.x, sz.z) * 1.6;
-      // Two lower columns: sample a horizontal slice at knee height and look for a central gap.
-      let gap = false; if (tall) { const y = b.min.y + sz.y * .25, xs = [];
-        for (const m of meshes) { const pos = m.geometry.attributes.position, v = new THREE.Vector3(); for (let i = 0; i < pos.count; i += 7) { v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld); if (Math.abs(v.y - y) < sz.y * .02) xs.push(v.x); } }
-        if (xs.length > 20) { const c = (b.min.x + b.max.x) / 2, w = sz.x * .04; gap = !xs.some(x => Math.abs(x - c) < w) && xs.some(x => x < c) && xs.some(x => x > c); } }
+      const tall = sz.y > Math.min(sz.x, sz.z) * 1.4 && sz.y >= Math.max(sz.x, sz.z) * 1.05;
+      // 兼容 A-pose 展臂与 X/Z 双轴朝向：在膝盖高度切片检测双腿间隙。
+      let gap = false; if (tall) { const y = b.min.y + sz.y * .25, xs = [], zs = [];
+        for (const m of meshes) { const pos = m.geometry.attributes.position, v = new THREE.Vector3(); for (let i = 0; i < pos.count; i += 7) { v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld); if (Math.abs(v.y - y) < sz.y * .025) { xs.push(v.x); zs.push(v.z); } } }
+        const hasGap = (arr, min, max) => { if (arr.length <= 20) return false; const c = (min + max) / 2, w = (max - min) * .04; return !arr.some(v => Math.abs(v - c) < w) && arr.some(v => v < c) && arr.some(v => v > c); };
+        gap = hasGap(xs, b.min.x, b.max.x) || hasGap(zs, b.min.z, b.max.z);
+      }
       return { humanoid: tall && gap }; },
-    getUVConvention: () => uvDown ? 'gltf' : 'opengl', transferHires, smoothNormals, bakeAOMap, computeZones, getZones, setZone, highlightZone, uvMatchScore, bakeShapeShade, setShadeOptions, getUvSources, applyUvRefine, paintORM, undoORMPaint, clearORMPaint, setOrbit, getRenderMode: () => renderMode, hasShade: () => records.some(r => r.shadeCanvas), setORMOptions, getORMOptions: () => ({ ...ormOptions }),
-    lockView, unlockView, isViewLocked: () => !!viewLock, setCut, getCut: () => cut && { ...cut }, getParts, setPartVisible, soloPart, showAllParts, captureFaces, viewFrom, projectViews, faces: Object.keys(FACES), getFrameRect, memoryEstimate,
+    getUVConvention: () => uvDown ? 'gltf' : 'opengl', transferHires, smoothNormals, bakeAOMap, computeZones, getZones, setZone, highlightZone, uvMatchScore, bakeShapeShade, setShadeOptions, getUvSources, applyUvRefine, paintORM, undoORMPaint, clearORMPaint, setOrbit, getRenderMode: () => renderMode, setCompareOriginal, isCompareOriginal: () => compareOriginal, rotateModelY, setCurrentAsFront, overlayMicroNormal, hasShade: () => records.some(r => r.shadeCanvas), setORMOptions, getORMOptions: () => ({ ...ormOptions }),
+    lockView, unlockView, isViewLocked: () => !!viewLock, setCut, getCut: () => cut && { ...cut }, getParts, setPartVisible, setPartLocked, soloPart, showAllParts, captureFaces, viewFrom, projectViews, faces: Object.keys(FACES), getFrameRect, memoryEstimate,
     getGpuLimits: () => gpuLimits(renderer),
     getCompositeSizes: () => records.map(r => ({ key: r.key, color: r.colorCanvas?.width || null, normal: r.normalCanvas?.width || null })),
     zoom: factor => { assertUnlocked(); if (camera.isOrthographicCamera) { camera.zoom /= factor; camera.updateProjectionMatrix(); } else camera.position.sub(controls.target).multiplyScalar(factor).add(controls.target); },

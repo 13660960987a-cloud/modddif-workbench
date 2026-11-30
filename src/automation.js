@@ -2,6 +2,21 @@
 import { evaluateReview, reviewTemplate } from './quality-review.js';
 // Browser-callable bridge; no HTTP command queue is implemented.
 
+/**
+ * 根据当前主参考图与“仅看此图”开关及视角，排序或筛选参考图列表（下标 0 为主参考）。
+ */
+function resolveAutoRefs(state, view = '') {
+  const all = state.references?.length ? state.references : (state.reference ? [{ id: '__single', dataUrl: state.reference, role: 'auto' }] : []);
+  if (!all.length) return [];
+  const active = all.find(r => r.id === state.activeRefId) || all[0];
+  if (state.refOnlyActive) return [active];
+  if (view) {
+    const matched = all.find(r => r.role === view);
+    if (matched) return [matched, ...all.filter(r => r !== matched)];
+  }
+  return [active, ...all.filter(r => r !== active)];
+}
+
 export function startAutomation({ scene, state, callScene, loadSource, toast, buildGenerationPrompt, buildUvRefinePrompt, currentModel, autoMatte, prepareNormal }) {
   if (!scene || typeof scene.captureFaces !== 'function') return;
   let activeTask = null;
@@ -34,33 +49,50 @@ export function startAutomation({ scene, state, callScene, loadSource, toast, bu
       return evaluateReview(input);
     },
     async status() {
-      return { model: state.modelLoaded, channel: state.channel, layers: scene.getLayers?.()?.length || 0, busy: state.busy || !!activeTask, task: activeTask ? { ...activeTask } : null, guide: capabilities.guide, next: state.modelLoaded ? '先取证并验收，或明确授权付费任务。' : '先导入带 UV 模型。' };
+      const referenceCount = state.references?.length || (state.reference ? 1 : 0);
+      const activeRefIndex = state.references?.length ? Math.max(0, state.references.findIndex(r => r.id === state.activeRefId)) : (state.reference ? 0 : null);
+      return { model: state.modelLoaded, channel: state.channel, referenceCount, activeRefIndex, refOnlyActive: !!state.refOnlyActive, layers: scene.getLayers?.()?.length || 0, busy: state.busy || !!activeTask, task: activeTask ? { ...activeTask } : null, guide: capabilities.guide, next: state.modelLoaded ? '先取证并验收，或明确授权付费任务。' : '先导入带 UV 模型。' };
     },
 
-    async 'generate-six'({ channel = 'color', faces = ['front','back','left','right','top','bottom'], size = 4096 } = {}) {
+    async 'generate-six'({ channel = 'color', faces = ['front','back','left','right','top','bottom'], size = 4096, concurrency = 3 } = {}) {
       if (!state.modelLoaded) throw Error('请先导入模型。');
       if (!state.useServerConfig) throw Error('请先配置 API 密钥。');
-      if (channel === 'color' && !state.reference) throw Error('请先上传参考图。');
+      const refs = resolveAutoRefs(state);
+      if (channel === 'color' && !refs.length) throw Error('请先上传参考图。');
       if (!['color','normal','emissive'].includes(channel)) throw Error('不支持此生成通道。');
       if (![1024,2048,4096,8192].includes(size)) throw Error('无效的烘焙尺寸。');
       if (!Array.isArray(faces) || !faces.length || new Set(faces).size !== faces.length || faces.some(f=>!['front','back','left','right','top','bottom'].includes(f))) throw Error('视角列表无效。');
       if (typeof autoMatte !== 'function' || typeof prepareNormal !== 'function') throw Error('图像处理流程尚未连接。');
+      const limit = Math.max(1, Math.min(3, Math.floor(Number(concurrency) || 3)));
       const model = currentModel();
       const snaps = scene.captureFaces(faces);
       const views = {};
-      for (const sn of snaps) {
-        const prompt = buildGenerationPrompt({ channel, view: sn.face });
-        const body = { useServerConfig: true, model, prompt, size: `${size}x${size}`, mode: 'edits', image: sn.image, ...(state.reference ? { reference: state.reference } : {}) };
-        const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        const j = await r.json();
-        if (!r.ok) throw Error(j.error?.message || j.error || `生成失败 ${r.status}`);
-        const processed = channel === 'normal' ? await prepareNormal(j.image, sn) : await autoMatte(j.image, sn, channel);
-        views[sn.face] = { image: processed.image, snapshot: sn, width: 0, space: processed.space || 'view' };
-        const img = new Image(); img.src = j.image; await img.decode(); views[sn.face].width = img.naturalWidth;
-      }
-      const viewList = Object.values(views).map(v => ({ image: v.image, snapshot: v.snapshot, normalSpace: v.space }));
-      await scene.projectViews({ views: viewList, size, channel, normalSpace: channel === 'normal' ? 'tangent' : 'view', normalBlend: channel === 'normal' && Object.values(views).every(v => v.space === 'tangent'), name: `自动 · ${channel}` });
-      return { faces: Object.keys(views), sizes: Object.values(views).map(v => v.width) };
+      const queue = [...snaps];
+      const errors = [];
+      // 最多 3 路并发，兼顾生成速度与上游稳定性
+      await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
+        while (queue.length) {
+          const sn = queue.shift();
+          try {
+            const faceRefs = resolveAutoRefs(state, sn.face);
+            const prompt = buildGenerationPrompt({ channel, view: sn.face, references: faceRefs, primaryIndex: 0 });
+            const body = { useServerConfig: true, model, prompt, size: `${size}x${size}`, mode: 'edits', image: sn.image, ...(faceRefs.length ? { reference: faceRefs[0].dataUrl, references: faceRefs.map(r => r.dataUrl) } : {}) };
+            const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const j = await r.json();
+            if (!r.ok) throw Error(j.error?.message || j.error || `生成失败 ${r.status}`);
+            const processed = channel === 'normal' ? await prepareNormal(j.image, sn) : await autoMatte(j.image, sn, channel);
+            const img = new Image(); img.src = j.image; await img.decode();
+            views[sn.face] = { image: processed.image, snapshot: sn, width: img.naturalWidth, space: processed.space || 'view' };
+          } catch (error) {
+            errors.push({ face: sn.face, error: error.message });
+          }
+        }
+      }));
+      const orderedFaces = faces.filter(f => views[f]);
+      if (!orderedFaces.length) throw Error(`所有视角生成失败：${errors[0]?.error || '未知错误'}`);
+      const viewList = orderedFaces.map(f => ({ image: views[f].image, snapshot: views[f].snapshot, normalSpace: views[f].space }));
+      await scene.projectViews({ views: viewList, size, channel, normalSpace: channel === 'normal' ? 'tangent' : 'view', normalBlend: channel === 'normal' && orderedFaces.every(f => views[f].space === 'tangent'), name: `自动 · ${channel}` });
+      return { faces: orderedFaces, sizes: orderedFaces.map(f => views[f].width), failed: errors };
     },
 
     async shade({ size = 4096 } = {}) { return scene.bakeShapeShade({ size }); },
@@ -71,9 +103,10 @@ export function startAutomation({ scene, state, callScene, loadSource, toast, bu
       if (!state.useServerConfig) throw Error('请先配置 API 密钥。');
       const model = currentModel();
       const sources = scene.getUvSources({ channel, size: 2048 });
+      const refs = resolveAutoRefs(state);
       const results = [];
       for (const src of sources) {
-        const body = { useServerConfig: true, model, prompt: buildUvRefinePrompt(), size: `${size}x${size}`, mode: 'edits', image: src.image, ...(state.reference ? { reference: state.reference } : {}) };
+        const body = { useServerConfig: true, model, prompt: buildUvRefinePrompt({ references: refs, primaryIndex: 0 }), size: `${size}x${size}`, mode: 'edits', image: src.image, ...(refs.length ? { reference: refs[0].dataUrl, references: refs.map(r => r.dataUrl) } : {}) };
         const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         const j = await r.json();
         if (!r.ok) throw Error(`UV 请求失败（${r.status}）；未自动重试，请先确认上游任务。`);

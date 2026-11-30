@@ -216,8 +216,8 @@ input[type=range]:disabled{opacity:.35}
 .image-overlay.brushing{pointer-events:auto;z-index:6}
 .brush-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .brush-canvas.active{pointer-events:auto;cursor:none}
-.brush-cursor{position:absolute;pointer-events:none;border:1.5px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #000a;z-index:7}
-.brush-cursor[data-mode="erase"]{border-style:dashed;border-color:#f08a7a}
+.brush-cursor{position:absolute;pointer-events:none;border:2px solid #5cf2b8;border-radius:50%;box-shadow:0 0 0 1px #000c,inset 0 0 0 1px #0006;z-index:7}
+.brush-cursor[data-mode="erase"]{border-style:dashed;border-color:#ff7a6b}
 .brush-cursor[hidden]{display:none}
 .shade-box{margin:0 0 10px;padding-bottom:10px;border-bottom:1px solid #23272a}
 .shade-box .generate-btn{margin-top:0}
@@ -237,3 +237,169 @@ input[type=range]:disabled{opacity:.35}
 .orm-brush-canvas.active{pointer-events:auto;cursor:none}
 .orm-brush-canvas.active.orbit{pointer-events:none}
 .orm-brush-canvas.busy{cursor:progress}
+
+/* ── 保存状态指示 & 原图对比横幅 ─────────────────────────────────────────────── */
+.save-badge{display:inline-flex;align-items:center;gap:5px;font-size:10px;color:#9da5a8;padding:3px 8px;border-radius:999px;border:1px solid #2c3135;background:#141719;white-space:nowrap;cursor:pointer;transition:border-color .15s,background .15s,color .15s}
+.save-badge:hover{border-color:#464e54;color:#e4e7e9}
+.save-badge.saved .save-dot{background:#4be0a4;box-shadow:0 0 6px #4be0a480}
+.save-badge.saving{border-color:#5a4d2d;color:#f3d28f}
+.save-badge.saving .save-dot{background:#f3b54a;box-shadow:0 0 6px #f3b54a99}
+.save-badge.dirty{color:#f2b69f;border-color:#5a372d;background:#231714}
+.save-badge.dirty .save-dot{background:var(--accent);box-shadow:0 0 6px #f2795c88}
+.draft-clear-btn{font-size:10px;padding:2px 6px;border-radius:4px;border:1px solid transparent;color:#8e989c}
+.draft-clear-btn:hover{color:#f2b69f;border-color:#5a372d;background:#231714}
+.draft-clear-btn[hidden]{display:none}
+.compare-banner{position:absolute;z-index:4;top:46px;left:50%;transform:translateX(-50%);padding:5px 12px;border-radius:6px;background:#1d2833ee;border:1px solid #5c8db866;color:#d2e6f7;font-size:11.5px;pointer-events:none;white-space:nowrap}
+.compare-banner kbd{display:inline-block;padding:0 5px;border-radius:3px;border:1px solid #5c8db866;background:#121b23;font:10px var(--mono);margin:0 2px}
+
+/* ── 批量任务弹窗（统一深色工作台视觉） ─────────────────────────────────────── */
+.batch-dialog{width:min(860px,94vw);max-height:88vh;overflow:auto;background:#131517;color:var(--text);border:1px solid #35393d;border-radius:10px;padding:22px 24px;box-shadow:0 24px 70px #000c}
+.batch-dialog::backdrop{background:#000a;backdrop-filter:blur(5px)}
+.batch-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.batch-head h2{margin:0;font-size:18px;font-weight:600;letter-spacing:.2px}
+.batch-lead{color:#8c9599;font-size:11.5px;line-height:1.7;margin:10px 0 16px}
+.batch-card{background:#181a1d;border:1px solid #282c30;border-radius:8px;padding:14px 16px;margin-bottom:12px}
+.batch-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.batch-card-head h3{margin:0;font-size:12.5px;font-weight:600;color:#e3e5e8;display:flex;align-items:center;gap:7px}
+.batch-root{font:10.5px var(--mono);color:#8ac6a3}
+.batch-input,.batch-select{width:100%;margin-top:6px;padding:8px 10px;border-radius:5px;border:1px solid #33383c;background:#101214;color:#e2e5e7;font-size:11.5px;outline:none}
+.batch-input:focus,.batch-select:focus{border-color:#855043}
+.batch-select{width:auto;margin-top:0;padding:5px 8px;font-size:11px}
+.batch-file{display:block;width:100%;margin-top:6px;padding:8px;border:1px dashed #353b3f;border-radius:5px;background:#121416;color:#9da5a8;font-size:11px;cursor:pointer}
+.batch-pair-form{display:grid;gap:10px}
+.batch-list{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.batch-list:empty{display:none}
+.batch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:6px;background:#111315;border:1px solid #25292d;font-size:11px;color:#d6d9dc}
+.batch-row-info{display:flex;flex-direction:column;gap:3px;min-width:0}
+.batch-row-info strong{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.batch-row-info small{font:10px var(--mono);color:#7c8589}
+.batch-approve{margin:4px 0 10px;color:#c9d0d3;font-size:11px}
+.batch-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+.batch-actions .generate-btn,.batch-actions .secondary-button{margin-top:0;height:36px}
+.batch-status{margin:12px 0 0;padding:10px 12px;border-radius:6px;background:#0e1012;border:1px solid #25292d;color:#9cc9ad;font:11px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.batch-status.error{color:#f09482;border-color:#6e382e;background:#1e1311}
+
+/* ── 美术验收证据卡片 ──────────────────────────────────────────────────────── */
+.qa-card{margin-top:8px;padding:8px;border-radius:6px;background:#15181b;border:1px solid #272c30}
+.qa-thumb{display:block;width:100%;max-height:150px;object-fit:contain;border-radius:4px;background:#0d0f10}
+.qa-card-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;font-size:10.5px;color:#b8c0c4}
+.qa-card-foot label{display:flex;align-items:center;gap:5px;cursor:pointer}
+
+/* ── 视口底部工具栏防折行紧凑布局 ──────────────────────────────────────────── */
+.viewport-footer{width:calc(100% - 16px);flex-wrap:wrap;justify-content:center;row-gap:6px;gap:6px}
+.viewport-footer .canvas-tool,.viewport-footer .seg-mini button,.viewport-footer .light-slider,.viewport-footer .zoom-control,.viewport-footer .zoom-control span{white-space:nowrap;flex-shrink:0}
+.viewport-footer .canvas-tool{padding:0 7px;gap:4px}
+.viewport-footer .light-tools{gap:6px;padding:4px 7px}
+.viewport-footer .light-slider{gap:4px}
+.viewport-footer .light-slider input{width:54px}
+
+/* ── 模型朝向校准快捷栏 ────────────────────────────────────────────────────── */
+.orient-box{margin-top:8px;padding-top:8px;border-top:1px solid #23272a}
+.orient-label{display:block;font-size:10px;color:#848c90;margin-bottom:5px}
+.orient-actions{display:grid;grid-template-columns:1fr 1fr 1.25fr;gap:5px}
+.orient-actions .secondary-button{margin-top:0;padding:6px 4px;font-size:10px}
+
+/* ── 分件拼装比例与位置微调面板 ─────────────────────────────────────────────── */
+.assembly-box{margin-top:10px;padding:10px;border-radius:6px;background:#14171a;border:1px solid #282e33}
+.assembly-select{width:100%;margin:4px 0 8px;padding:6px 8px;border-radius:4px;border:1px solid #33393e;background:#0f1113;color:#e3e5e8;font-size:11px;outline:none}
+.assembly-sliders{gap:8px}
+.assembly-quick{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;margin-top:8px}
+.assembly-quick .secondary-button{margin-top:0;padding:6px 4px;font-size:10px}
+.socket-bar{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:8px}
+.socket-bar .secondary-button{margin-top:0;padding:5px 2px;font-size:10px}
+.part-row.locked span{color:#e6b79f}.part-lock{opacity:.55}.part-lock.on{opacity:1;color:var(--accent)}
+
+/* ── 多参考图上传网格与拖拽反馈 ──────────────────────────────────────────── */
+.ref-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.ref-head .ref-label{margin:0;display:flex;align-items:center;gap:4px}
+.ref-head-actions{display:flex;align-items:center;gap:8px}
+.ref-head-actions .quiet-text[hidden]{display:none}
+.ref-drop.dragging,.ref-grid.dragging{border-color:var(--accent);background:#2a1b17}
+.ref-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px;padding:2px;border-radius:6px;border:1px solid transparent}
+.ref-grid[hidden]{display:none}
+.ref-card{display:flex;flex-direction:column;gap:4px;padding:4px;border-radius:6px;background:#15181b;border:1px solid #282d31;transition:border-color .15s,background .15s,box-shadow .15s}
+.ref-card.active{border-color:var(--accent);background:#231916;box-shadow:0 0 0 1px rgba(242,107,74,.28)}
+.ref-thumb{position:relative;width:100%;height:auto;aspect-ratio:1/1;border-radius:4px;border:1px solid #282d31;overflow:hidden;cursor:pointer;display:flex;align-items:center;justify-content:center;background:repeating-conic-gradient(#1a1d20 0% 25%,#121417 0% 50%) 50%/12px 12px}
+.ref-card.active .ref-thumb{border-color:rgba(242,107,74,.5)}
+.ref-thumb img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}
+.ref-idx{position:absolute;left:4px;top:4px;padding:1px 5px;border-radius:3px;background:#000b;color:#f3f3f1;font:600 9.5px/1.3 var(--mono);max-width:calc(100% - 28px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ref-card.active .ref-idx{background:var(--accent);color:#140e0c}
+.ref-del{position:absolute;right:4px;top:4px;width:18px;height:18px;border-radius:50%;background:#000c;color:#e3e5e8;display:grid;place-items:center;font-size:13px;line-height:1;opacity:.85}
+.ref-del:hover{background:#d45343;color:#fff;opacity:1}
+.ref-zoom{position:absolute;right:4px;bottom:4px;padding:1px 6px;border-radius:3px;background:#000c;border:1px solid #ffffff22;color:#d8dcdf;font-size:9.5px;line-height:1.35;cursor:zoom-in;opacity:.85;transition:opacity .15s,background .15s,border-color .15s}
+.ref-zoom:hover{opacity:1;background:#1b1f23;border-color:var(--accent);color:#fff}
+.ref-role{width:100%;padding:3px 5px;border-radius:4px;border:1px solid #2e3438;background:#0f1113;color:#cdd2d6;font-size:10.5px;outline:none}
+.ref-role:focus{border-color:var(--accent)}
+.ref-active-bar{margin:-2px 0 10px;padding:7px 8px;border-radius:6px;background:#15181b;border:1px solid #2a2f34;display:flex;flex-direction:column;gap:5px}
+.ref-active-bar[hidden]{display:none}
+.ref-active-top{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.ref-active-now{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#b8bec3;min-width:0}
+.ref-active-now strong{color:#f6f6f4;font-weight:600}
+.ref-active-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none;box-shadow:0 0 6px rgba(242,107,74,.65)}
+.ref-mode-seg{display:inline-flex;border:1px solid #2e3438;border-radius:4px;overflow:hidden;background:#0f1113;flex:none}
+.ref-mode-seg button{padding:2px 7px;font-size:10px;color:#9ea6ac;background:transparent;border:0;cursor:pointer;line-height:1.45}
+.ref-mode-seg button+button{border-left:1px solid #2e3438}
+.ref-mode-seg button.active{background:var(--accent);color:#140e0c;font-weight:600}
+.ref-active-hint{font-size:10.5px;line-height:1.4;color:#8e989c}
+.ref-add-tile{min-height:112px;height:100%;border:1px dashed #394044;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;color:#8e989c;font-size:10.5px;background:#121417}
+.ref-add-tile:hover{border-color:var(--accent);color:#f3f3f1;background:#1b1918}
+
+/* ── 待投射图片自适应完整展示（解除 110px 截断） ───────────────────────────── */
+.source-block .source-preview{display:flex;align-items:center;justify-content:center;position:relative;height:110px;padding:0}
+.source-block .source-preview.has-image{height:auto;min-height:140px;max-height:280px;padding:6px;cursor:zoom-in}
+.source-block .source-preview.has-image img{display:block;max-width:100%;max-height:266px;width:auto;height:auto;object-fit:contain}
+.preview-zoom-tip{position:absolute;right:6px;bottom:6px;padding:2px 6px;border-radius:4px;background:#000b;color:#d6dbde;font-size:10px;opacity:0;transition:opacity .15s;pointer-events:none}
+.source-block .source-preview.has-image:hover .preview-zoom-tip{opacity:1}
+
+/* ── 图层列表真实映射缩略图 ─────────────────────────────────────────────────── */
+.layer-thumb{width:46px;height:46px;flex-shrink:0;overflow:hidden;padding:2px;cursor:zoom-in;position:relative;transition:border-color .15s}
+.layer-thumb:hover{border-color:var(--accent)}
+.layer-thumb img{display:block;width:100%;height:100%;object-fit:contain;border-radius:2px}
+
+/* ── 通用图片高清灯箱 Modal ─────────────────────────────────────────────────── */
+.lightbox-modal{width:min(92vw,880px);max-height:92vh;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.lightbox-modal .modal-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.lightbox-tabs{margin-left:auto;display:flex;border:1px solid #33393d;border-radius:6px;overflow:hidden}
+.lightbox-tabs[hidden]{display:none}
+.lightbox-tabs button{padding:5px 12px;font-size:11.5px;color:#9aa0a6;background:#14171a}
+.lightbox-tabs button.active{background:var(--accent);color:#1a0d0b;font-weight:600}
+.lightbox-stage{flex:1;min-height:260px;max-height:70vh;display:flex;align-items:center;justify-content:center;padding:12px;border-radius:8px;border:1px solid #2b3034;background:repeating-conic-gradient(#1a1d20 0% 25%,#111417 0% 50%) 50%/18px 18px;overflow:hidden}
+.lightbox-stage img{display:block;max-width:100%;max-height:calc(70vh - 24px);width:auto;height:auto;object-fit:contain}
+.lightbox-foot{display:flex;justify-content:space-between;align-items:center}
+
+/* ── 多历史存档与版本快照面板 ───────────────────────────────────────────────── */
+.history-btn{position:relative;gap:5px}
+.history-count{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 5px;border-radius:999px;background:var(--accent);color:#140e0c;font:700 10px/1 var(--mono)}
+.history-count[hidden]{display:none}
+.history-modal{width:min(92vw,760px);max-height:86vh;display:flex;flex-direction:column;gap:12px}
+.history-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:6px;background:#15181b;border:1px solid #282d31}
+.history-toolbar .generate-btn{width:auto;padding:6px 12px;font-size:11.5px;min-height:0}
+.history-toolbar .secondary-button{width:auto;padding:6px 11px;font-size:11.5px}
+.history-summary{margin-left:auto;font-size:11px;color:#8e989c}
+.history-list{flex:1;min-height:180px;max-height:56vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px}
+.history-empty{padding:42px 16px;text-align:center;color:#8e989c;font-size:12px;border:1px dashed #2e3438;border-radius:8px;background:#131619}
+.history-card{display:flex;align-items:center;gap:12px;padding:9px 10px;border-radius:8px;background:#15181b;border:1px solid #282d31;transition:border-color .15s,background .15s}
+.history-card:hover{border-color:#3a4146;background:#191d21}
+.history-card.current{border-color:var(--accent);background:#221815}
+.history-thumb{width:68px;height:68px;flex-shrink:0;border-radius:6px;overflow:hidden;border:1px solid #2a3034;display:flex;align-items:center;justify-content:center;background:repeating-conic-gradient(#1a1d20 0% 25%,#121417 0% 50%) 50%/10px 10px;color:#788287}
+.history-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+.history-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.history-title-row{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.history-title{font-size:13px;font-weight:600;color:#f2f3f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.history-badges{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.history-badge{font-size:10px;padding:1px 6px;border-radius:4px;background:#24292e;color:#b8bec3;border:1px solid #31373d}
+.history-badge.active{background:var(--accent);color:#140e0c;border-color:var(--accent);font-weight:600}
+.history-badge.snapshot{background:#1b2833;color:#8fc3ee;border-color:#335069}
+.history-meta{font-size:11px;color:#8e989c;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.history-prompt{font-size:11px;color:#adb5b9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.history-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.history-actions button{padding:5px 9px;border-radius:5px;font-size:11px;border:1px solid #2e3438;background:#1c2024;color:#d6dbde;cursor:pointer}
+.history-actions button:hover{border-color:#4b5359;color:#fff}
+.history-actions button.primary{background:var(--accent);color:#140e0c;border-color:var(--accent);font-weight:600}
+.history-actions button.primary:hover{filter:brightness(1.06)}
+.history-actions button.danger:hover{border-color:#b8493c;background:#321715;color:#ffb4aa}
+@media (max-width:640px){
+  .history-card{flex-wrap:wrap;align-items:flex-start}
+  .history-info{flex:1 1 calc(100% - 80px)}
+  .history-actions{width:100%;justify-content:flex-end}
+}

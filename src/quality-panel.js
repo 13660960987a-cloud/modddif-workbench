@@ -36,12 +36,20 @@ export function mountQualityPanel({ scene, state, toast }) {
   }
   function gallery() {
     const root = q('[data-gallery]'); root.replaceChildren();
+    const confirmed = evidence.filter(e => e.confirmed).length;
+    if (revision) q('[data-status]').textContent = `本轮 ${revision.slice(0, 8)} · 已取证 ${evidence.length}/${REQUIRED_EVIDENCE.length} · 已确认 ${confirmed}/${REQUIRED_EVIDENCE.length}`;
     for (const e of evidence) {
-      const row = document.createElement('div'), img = new Image(), label = document.createElement('label'), check = document.createElement('input');
-      img.src = e.image; img.alt = REQUIRED_EVIDENCE.find(([k])=>k===e.kind)[1]; img.style.cssText='display:block;max-width:100%;max-height:150px;object-fit:contain';
+      const row = document.createElement('div'), img = new Image(), foot = document.createElement('div'), label = document.createElement('label'), check = document.createElement('input'), del = document.createElement('button');
+      row.className = 'qa-card';
+      foot.className = 'qa-card-foot';
+      img.src = e.image; img.alt = REQUIRED_EVIDENCE.find(([k])=>k===e.kind)[1]; img.className = 'qa-thumb';
       check.type='checkbox'; check.checked=e.confirmed;
-      check.onchange=()=>{e.confirmed=check.checked;invalidate();};
-      label.append(check,document.createTextNode(` 已看图确认：${img.alt}`)); row.append(img,label);root.append(row);
+      check.onchange=()=>{e.confirmed=check.checked;gallery();invalidate();};
+      del.className='quiet-text'; del.textContent='重拍'; del.title='移除这条证据';
+      del.onclick=()=>{evidence=evidence.filter(x=>x.id!==e.id);gallery();invalidate();};
+      label.append(check,document.createTextNode(` 已看图确认：${img.alt}`));
+      foot.append(label, del);
+      row.append(img,foot);root.append(row);
     }
   }
   function invalidate(){result=null;q('[data-result]').textContent='证据或评分已更改，请重新计算。';}
