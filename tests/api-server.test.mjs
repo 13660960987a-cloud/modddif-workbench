@@ -225,3 +225,37 @@ test('static root serves the app and refuses paths outside it', async () => {
     const api = await fetch(`${url}/api/health`); assert.equal(api.status, 200);
   }, {staticRoot: root});
 });
+
+test('multi-reference edit packs all references and rejects >8 or generations mode', async () => {
+  let callIndex = 0;
+  await withServer(async (url, init) => {
+    callIndex++;
+    assert.equal(url.pathname, '/v1/images/edits');
+    assert.ok(init.body instanceof FormData);
+    const all = init.body.getAll('image[]');
+    if (callIndex === 1) {
+      assert.equal(all.length, 4);
+      assert.equal(all[0].name, 'viewport.png');
+      assert.equal(all[1].name, 'reference-1.png');
+      assert.equal(all[3].name, 'reference-3.png');
+    } else {
+      assert.equal(all.length, 2);
+      assert.equal(all[1].name, 'reference.png');
+    }
+    return Response.json({data: [{b64_json: b64}]});
+  }, async url => {
+    const okRes = await post(url, {mode: 'edits', image, references: [image, image, image]});
+    assert.equal(okRes.status, 200);
+
+    const compatRes = await post(url, {mode: 'edits', image, reference: image, references: []});
+    assert.equal(compatRes.status, 200);
+
+    const tooMany = await post(url, {mode: 'edits', image, references: Array(9).fill(image)});
+    assert.equal(tooMany.status, 400);
+    assert.match((await tooMany.json()).error, /最多支持 8 张/);
+
+    const genErr = await post(url, {mode: 'generations', references: [image, image]});
+    assert.equal(genErr.status, 400);
+    assert.match((await genErr.json()).error, /图生图/);
+  });
+});

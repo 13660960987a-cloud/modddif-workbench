@@ -34,8 +34,7 @@ const response = await fetch('/api/generate', {
   method: 'POST',
   headers: {'Content-Type': 'application/json'},
   body: JSON.stringify({
-    baseUrl: 'https://你的图片服务/v1',
-    apiKey: '用户在界面输入的密钥',
+    useServerConfig: true, // 密钥由本机后端读取，调用者不读取或传输密钥
     model: '你的图片模型名称',
     prompt: '红色丝绸材质，保持模型的轮廓和姿态',
     size: '4096x4096',
@@ -51,10 +50,10 @@ const imageDataUrl = result.image;
 - `apiKey`：通过 Authorization Bearer 请求头传给指定服务商；不写入日志或项目文件。
 - `model`、`prompt`：必填。`size` 默认 `4096x4096`，会原样传给服务商。
 - `mode: 'generations'`：JSON 调用 `/images/generations`。不支持携带图片；有参考图应改用 `edits`。
-- `mode: 'edits'`：multipart 调用 `/images/edits`。`image` 是当前视口或待修改图片的 data URL；可选 `reference` 是另一张参考图；可选 `mask` 必须为 PNG。
-- 只有一张图片时使用 `image` 字段；有视口图和参考图时使用两个 `image[]` 字段。服务商若不支持多参考图，可只发送 `image`。
+- `mode: 'edits'`：multipart 调用 `/images/edits`。`image` 是当前视口或待修改图片的 data URL；可选 `references` 为多张参考图数组（最多 8 张，支持 data URL 或 `{ image }` 对象），兼容旧版单图 `reference`；可选 `mask` 必须为 PNG。
+- 只有一张图片时使用 `image` 字段；同时存在视口图和参考图时使用多个 `image[]` 字段（视口图在前，参考图按序紧随）。服务商若不支持多参考图，可只发送 `image`。
 - `quality`、`background`、`output_format`、`response_format` 是可选字符串。代理不会自动添加可能不被第三方兼容的附加参数。
-- 图片 data URL 支持 PNG、JPEG 和 WebP。单张最大 64 MB，完整请求最大 96 MB，生成超时为 240 秒（Lumina 网关自身约 180 秒）。浏览器取消请求时，代理会同时中断发往服务商的请求。
+- 图片 data URL 支持 PNG、JPEG 和 WebP。单张最大 64 MB，完整请求最大 160 MB，生成超时为 240 秒（Lumina 网关自身约 180 秒）。浏览器取消请求时，代理会同时中断发往服务商的请求。
 
 成功响应：
 
