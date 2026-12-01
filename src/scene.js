@@ -42,6 +42,15 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   const lightState = { angle: 31, height: .6, intensity: 1, unlit: false };
   scene.add(hemi, key, fill);
   const group = new THREE.Group(); scene.add(group);
+  // 拓扑线框叠加层独立置于导出组外，避免 exportGLB 导出多余网格并免除射线拾取干扰
+  let wireframeOverlay = false;
+  const wireOverlayGroup = new THREE.Group();
+  wireOverlayGroup.visible = false;
+  scene.add(wireOverlayGroup);
+  const wireframeOverlayMaterial = new THREE.MeshBasicMaterial({
+    color: 0xf4a27e, wireframe: true, transparent: true, opacity: 0.36,
+    depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  });
   const grid = new THREE.GridHelper(6, 30, 0x33353c, 0x1c1e24); grid.position.y = -.01; grid.material.transparent = true; grid.material.opacity = .45; scene.add(grid);
   let model, pending, layers = [], redoStack = [], selectedChannel = 'color', renderMode = 'MAT', busy = false;
   let emissiveStrength = 2;
@@ -138,6 +147,45 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     setRender(renderMode);
     return compareOriginal;
   }
+  /** 将拓扑线框叠加层同步到当前真实可见网格矩阵，兼容旋转、拼装位移与显隐状态。 */
+  function syncWireframeOverlay() {
+    if (!wireOverlayGroup.visible) return;
+    for (const ov of wireOverlayGroup.children) {
+      const src = ov.userData.sourceMesh;
+      if (!src) continue;
+      ov.visible = !!src.visible;
+      src.updateWorldMatrix(true, false);
+      ov.matrix.copy(src.matrixWorld);
+    }
+  }
+  /** 按当前模型网格列表重建拓扑线框覆盖对象。 */
+  function rebuildWireframeOverlay() {
+    wireOverlayGroup.clear();
+    for (const mesh of meshes) {
+      const ov = mesh.isSkinnedMesh
+        ? new THREE.SkinnedMesh(mesh.geometry, wireframeOverlayMaterial)
+        : new THREE.Mesh(mesh.geometry, wireframeOverlayMaterial);
+      if (mesh.isSkinnedMesh) ov.bind(mesh.skeleton, mesh.bindMatrix);
+      ov.matrixAutoUpdate = false;
+      ov.frustumCulled = false;
+      ov.raycast = () => {};
+      ov.userData.sourceMesh = mesh;
+      wireOverlayGroup.add(ov);
+    }
+    wireOverlayGroup.visible = wireframeOverlay && meshes.length > 0;
+    syncWireframeOverlay();
+  }
+  /** 开关模型表面拓扑网格线框叠加预览。 */
+  function setWireframeOverlay(on) {
+    wireframeOverlay = !!on;
+    wireOverlayGroup.visible = wireframeOverlay && meshes.length > 0;
+    if (wireframeOverlay && wireOverlayGroup.children.length !== meshes.length) {
+      rebuildWireframeOverlay();
+    } else {
+      syncWireframeOverlay();
+    }
+    return wireframeOverlay;
+  }
   function currentPlane() {
     if (!cut || !model) return null;
     const box = new THREE.Box3().setFromObject(group), center = box.getCenter(new THREE.Vector3()), half = box.getSize(new THREE.Vector3()).multiplyScalar(.5);
@@ -148,7 +196,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   }
   function applyClip() {
     activePlane = currentPlane(); const planes = activePlane ? [activePlane] : null;
-    [...records.flatMap(r => [r.material, r.original]), ...previewMaterials].forEach(m => { m.clippingPlanes = planes; m.needsUpdate = true; });
+    [...records.flatMap(r => [r.material, r.original]), ...previewMaterials, wireframeOverlayMaterial].forEach(m => { m.clippingPlanes = planes; m.needsUpdate = true; });
   }
   function setCut(next) {
     assertUnlocked();
@@ -235,6 +283,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   }
   function disposeModel() {
     const allLayerSnapshots = [...layers, ...history.flat(), ...redoStack.flat()];
+    wireOverlayGroup.clear();
     group.clear();
     records.forEach(r => {
       r.ormPaint = null;
@@ -292,7 +341,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     const id = root.uuid;
     assemblyParts.push({ id, name, root, isMain: true, fileName: name, sourceBlob: null, scale: 1, x: 0, y: 0, z: 0, rotY: 0 });
     registerObjectMeshes(obj, name, id);
-    fitView(); setRender(renderMode); emit();
+    fitView(); setRender(renderMode); rebuildWireframeOverlay(); emit();
     const missing = meshes.filter(m => !m.geometry.attributes.uv).length;
     if (missing) notify(`${missing} 个网格没有 UV，无法烘焙，请先展开 UV。`, true);
   }
@@ -352,6 +401,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       if (!added) { group.remove(root); throw new Error('追加的文件中没有可显示的网格。'); }
       assemblyParts.push({ id, name: partName, root, pivot, isMain: false, fileName: file.name, sourceBlob, mirroredFromId: null, scale: 1, scaleZ: 1, trimBottom: 0, x: 0, y: 1.35, z: 0, rotX: 0, rotY: defaultRotDeg, rotZ: 0 });
       setRender(renderMode);
+      rebuildWireframeOverlay();
       emit();
       notify(`已追加部件「${partName}」，可在左侧调整比例、厚度、位置和朝向。`);
       return id;
@@ -402,6 +452,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       g.clearGroups();
       for (const gr of nextGroups) g.addGroup(gr.start, gr.count, gr.materialIndex);
     }
+    rebuildWireframeOverlay();
   }
   function getAssemblyParts() {
     return assemblyParts.map(({ id, name, isMain, scale, scaleZ = 1, trimBottom = 0, x, y, z, rotX = 0, rotY = 0, rotZ = 0 }) => ({ id, name, isMain, scale, scaleZ, trimBottom, x, y, z, rotX, rotY, rotZ }));
@@ -557,6 +608,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     registerObjectMeshes(inner, mirrorName, newId);
     assemblyParts.push({ id: newId, name: mirrorName, root: cloneRoot, pivot: clonePivot, isMain: false, fileName: null, sourceBlob: null, mirroredFromId: part.id, ...next });
     setRender(renderMode);
+    rebuildWireframeOverlay();
     emit();
     notify(`已左右镜像复制「${mirrorName}」。`);
     return newId;
@@ -574,6 +626,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     records = records.filter(r => !removedMeshes.has(r.mesh));
     removedMeshes.forEach(m => m.geometry.dispose());
     setRender(renderMode);
+    rebuildWireframeOverlay();
     emit();
     return true;
   }
@@ -807,8 +860,8 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     // Disable tonemapping and IBL, render in flat/unlit mode: the AI must see and paint only albedo,
     // not PBR lighting. Otherwise the returned image has baked-in specular and shadows that get
     // lit a second time when projected back, causing whitening and ghosting.
-    const savedTone=renderer.toneMapping, savedEnv=scene.environment, savedEnvInt=scene.environmentIntensity, savedCompare=compareOriginal;
-    renderer.toneMapping=THREE.NoToneMapping; scene.environment=null; scene.environmentIntensity=0; compareOriginal=false;
+    const savedTone=renderer.toneMapping, savedEnv=scene.environment, savedEnvInt=scene.environmentIntensity, savedCompare=compareOriginal, savedWire=wireOverlayGroup.visible;
+    renderer.toneMapping=THREE.NoToneMapping; scene.environment=null; scene.environmentIntensity=0; compareOriginal=false; wireOverlayGroup.visible=false;
     try {
       setRender('FLA');
       renderer.setPixelRatio(1);renderer.setSize(1536,1536,false);renderer.render(scene,targetCamera);
@@ -819,6 +872,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       return {image,mask,camera:targetCamera,aspect:1,modelId:model.uuid,size:1536,clip:activePlane?.clone()??null,hidden:meshes.filter(m=>!m.visible).map(m=>m.uuid)};
     } finally {
       compareOriginal=savedCompare;
+      wireOverlayGroup.visible=savedWire;
       renderer.toneMapping=savedTone; scene.environment=savedEnv; scene.environmentIntensity=savedEnvInt;
       renderer.setPixelRatio(ratio);renderer.setSize(savedSize.x,savedSize.y,false);scene.background=background;grid.visible=visibleGrid;shadow.visible=visibleShadow;
       setRender(mode);
@@ -1615,6 +1669,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     recompose({ forceORM: true });
 
     if (modelMeta.renderMode) setRender(modelMeta.renderMode);
+    rebuildWireframeOverlay();
     if (modelMeta.camera) {
       const cs = modelMeta.camera;
       setProjection(cs.isOrthographic ? 'Orthographic' : 'Perspective');
@@ -1642,6 +1697,8 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     assemblyParts = [];
     group.rotation.set(0, 0, 0);
     compareOriginal = false;
+    wireframeOverlay = false;
+    wireOverlayGroup.visible = false;
     fitView();
     emit();
   }
@@ -1651,6 +1708,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   renderer.setAnimationLoop(() => {
     // 页面隐藏在后台或忙于离线烘焙时跳过无意义的 WebGL 空转
     if (busy || document.hidden) return;
+    syncWireframeOverlay();
     if (viewLock) { renderer.render(scene, framedCamera(viewLock.camera)); return; }
     controls.update(); renderer.render(scene, camera);
   });
@@ -1665,7 +1723,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         gap = hasGap(xs, b.min.x, b.max.x) || hasGap(zs, b.min.z, b.max.z);
       }
       return { humanoid: tall && gap }; },
-    getUVConvention: () => uvDown ? 'gltf' : 'opengl', transferHires, smoothNormals, bakeAOMap, computeZones, getZones, setZone, highlightZone, uvMatchScore, bakeShapeShade, setShadeOptions, getUvSources, applyUvRefine, paintORM, undoORMPaint, clearORMPaint, setOrbit, getRenderMode: () => renderMode, setCompareOriginal, isCompareOriginal: () => compareOriginal, rotateModelY, setCurrentAsFront, overlayMicroNormal, hasShade: () => records.some(r => r.shadeCanvas), setORMOptions, getORMOptions: () => ({ ...ormOptions }),
+    getUVConvention: () => uvDown ? 'gltf' : 'opengl', transferHires, smoothNormals, bakeAOMap, computeZones, getZones, setZone, highlightZone, uvMatchScore, bakeShapeShade, setShadeOptions, getUvSources, applyUvRefine, paintORM, undoORMPaint, clearORMPaint, setOrbit, getRenderMode: () => renderMode, setCompareOriginal, isCompareOriginal: () => compareOriginal, setWireframeOverlay, isWireframeOverlay: () => wireframeOverlay, rotateModelY, setCurrentAsFront, overlayMicroNormal, hasShade: () => records.some(r => r.shadeCanvas), setORMOptions, getORMOptions: () => ({ ...ormOptions }),
     lockView, unlockView, isViewLocked: () => !!viewLock, setCut, getCut: () => cut && { ...cut }, getParts, setPartVisible, setPartLocked, soloPart, showAllParts, captureFaces, viewFrom, projectViews, faces: Object.keys(FACES), getFrameRect, memoryEstimate,
     getGpuLimits: () => gpuLimits(renderer),
     getCompositeSizes: () => records.map(r => ({ key: r.key, color: r.colorCanvas?.width || null, normal: r.normalCanvas?.width || null })),
@@ -1682,7 +1740,21 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     setEmissiveStrength: value => { emissiveStrength = value; records.forEach(r => { if (r.material.emissiveMap === r.emissiveTexture && r.emissiveTexture) r.material.emissiveIntensity = value; }); },
     hasEmissive: () => layers.some(l => l.channel === 'emissive' && l.visible),
     setNormalStrength: value => { normalStrength = value; records.forEach(r => r.material.normalScale?.set(value, value)); setRender(renderMode); },
-    getModelInfo: () => ({ name: modelName, meshes: meshes.length, faces: meshes.reduce((n, m) => n + (m.geometry.index?.count || m.geometry.attributes.position.count) / 3, 0), uv: records.every(r => r.uv) }),
+    getModelInfo: () => {
+      const triOf = m => Math.round((m.geometry.index?.count ?? m.geometry.attributes.position?.count ?? 0) / 3);
+      const vertOf = m => m.geometry.attributes.position?.count || 0;
+      const visible = meshes.filter(m => m.visible);
+      return {
+        name: modelName,
+        meshes: meshes.length,
+        visibleMeshes: visible.length,
+        faces: meshes.reduce((n, m) => n + triOf(m), 0),
+        visibleFaces: visible.reduce((n, m) => n + triOf(m), 0),
+        vertices: meshes.reduce((n, m) => n + vertOf(m), 0),
+        visibleVertices: visible.reduce((n, m) => n + vertOf(m), 0),
+        uv: records.every(r => r.uv),
+      };
+    },
     getPending: () => pending,
     getDebug: () => ({ renderer, camera, controls, meshes, records, layers }),
   };

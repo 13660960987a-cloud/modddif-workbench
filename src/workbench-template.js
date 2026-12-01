@@ -166,6 +166,7 @@ export function buildWorkbenchHTML() {
           </div>
         </div>
         <div class="scene-label"><span class="live-dot"></span><span id="sceneStatus">实时 3D 预览</span></div>
+        <div class="mesh-stats-badge" id="meshStatsBadge" hidden title="当前模型三角面、顶点与网格数量"></div>
         <div class="viewport-guide"><span>左键旋转</span><span>右键平移</span><span>滚轮缩放</span></div>
         <div class="generation-frame" id="generationFrame" aria-hidden="true"></div>
         <div class="image-overlay" id="projectionOverlay"><img id="overlayImage" alt="当前待投射图片"></div>
@@ -177,6 +178,7 @@ export function buildWorkbenchHTML() {
             <button class="canvas-tool" id="fitBtn" title="模型居中 (F)">${I('rotate', 16)}<span>重置视角</span></button>
             <button class="canvas-tool" id="overlayToggle" title="显示投射图片">${I('image', 16)}<span>图片对齐</span></button>
             <button class="canvas-tool" id="compareBtn" title="切换原贴图与当前成果对比 (B)">${I('compare', 16)}<span>对比原图</span></button>
+            <button class="canvas-tool" id="wireframeBtn" title="在模型表面叠加显示拓扑网格线框 (W)">${I('wireframe', 16)}<span>网格</span></button>
           </div>
           <div class="light-tools">
             <div class="seg-mini" role="group" aria-label="视口光照"><button id="litBtn" class="active">光照</button><button id="unlitBtn" title="去掉所有光源，只看颜色贴图 (U)">纯颜色</button></div>
@@ -200,6 +202,7 @@ export function buildWorkbenchHTML() {
           <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd>颜色 / 法线 / 自发光</span>
           <span><kbd>4</kbd><kbd>5</kbd>粗糙度 / 金属度画笔</span>
           <span><kbd>B</kbd>对比原图</span>
+          <span><kbd>W</kbd>拓扑网格</span>
           <span><kbd>U</kbd>光照 / 纯颜色</span>
           <span><kbd>F</kbd>重置视角</span>
           <span><kbd>E</kbd>导出</span>

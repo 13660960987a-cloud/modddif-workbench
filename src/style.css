@@ -436,3 +436,5 @@ input[type=range]:disabled{opacity:.35}
 .relay-dropzone-actions .generate-btn,.relay-dropzone-actions .secondary-button{width:auto;min-height:0;padding:6px 12px;font-size:11.5px}
 .relay-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:2px}
 .relay-foot .secondary-button{width:auto;padding:6px 12px;font-size:11.5px}
+.mesh-stats-badge{position:absolute;left:16px;top:35px;z-index:3;padding:3px 8px;border-radius:4px;background:#14171acc;border:1px solid #2b3035;color:#9da5ab;font:10px var(--mono);font-variant-numeric:tabular-nums;letter-spacing:.2px;pointer-events:none;backdrop-filter:blur(6px);white-space:nowrap}
+.mesh-stats-badge[hidden]{display:none}

@@ -9,6 +9,7 @@ import { mountQualityPanel } from './quality-panel.js';
 import { mountBatchPanel } from './batch-panel.js';
 
 import { icon as I } from './icons.js';
+import { formatMeshStats } from './mesh-stats.js';
 import { buildWorkbenchHTML } from './workbench-template.js';
 import { createSessionGuard } from './session-guard.js';
 import { createProjectStore, canvasToPngBlob, dataUrlToBlob, blobToDataUrl } from './project-store.js';
@@ -288,6 +289,8 @@ function resetWorkspaceUI(){
   discardSource({skipSave:true});
   scene.clearModel?.();
   setCompare(false);
+  setWireframe(false);
+  updateMeshStats();
   sessionGuard.reset();
   state.references=[];
   state.activeRefId=null;
@@ -658,7 +661,7 @@ $('#modelInput').onchange=e=>{if(state.busy)return;const file=e.target.files?.[0
     currentProjectId=crypto.randomUUID();
     currentProjectTitle=file.name.replace(/\.[^.]+$/,'');
     restoredPartKeys.clear();state.sources={color:null,normal:null,emissive:null};discardSource({skipSave:true});
-    state.modelLoaded=true;state.multi=null;renderFaceGrid();setCompare(false);sessionGuard.reset();
+    state.modelLoaded=true;state.multi=null;renderFaceGrid();setCompare(false);setWireframe(false);updateMeshStats();sessionGuard.reset();
     $('#orientBox').hidden=false;renderAssembly();$('#projectName').textContent=currentProjectTitle;$('#modelLabel').textContent=file.name;state.selected=null;
     toast('模型已导入。');scheduleDraftSave(250);
   }
@@ -691,7 +694,7 @@ function renderAssembly(){
   syncAssemblySliders();
 }
 $('#appendModelBtn').onclick=()=>state.modelLoaded?$('#appendModelInput').click():toast('请先导入主模型。',true);
-$('#appendModelInput').onchange=e=>{const f=e.target.files?.[0];e.target.value='';if(!f||state.busy)return;runTask('正在追加拼装部件…',async()=>{const id=await callScene('appendFile',f);if(id){selectedAssemblyId=typeof id==='string'?id:null;renderAssembly();renderParts();sessionGuard.markDirty();scheduleDraftSave(300);}});};
+$('#appendModelInput').onchange=e=>{const f=e.target.files?.[0];e.target.value='';if(!f||state.busy)return;runTask('正在追加拼装部件…',async()=>{const id=await callScene('appendFile',f);if(id){selectedAssemblyId=typeof id==='string'?id:null;renderAssembly();renderParts();updateMeshStats();sessionGuard.markDirty();scheduleDraftSave(300);}});};
 $('#assemblySelect').onchange=e=>{selectedAssemblyId=e.target.value;syncAssemblySliders();};
 const bindAsm=(sel,key,scale,fmt)=>$(sel).oninput=e=>{if(!selectedAssemblyId)return;const v=Number(e.target.value)/scale;scene.setAssemblyTransform(selectedAssemblyId,{[key]:v});$(sel+'Out').textContent=fmt(v);sessionGuard.markDirty();scheduleDraftSave(800);};
 bindAsm('#asmScale','scale',100,v=>`${Math.round(v*100)}%`);
@@ -707,7 +710,7 @@ $$('#asmSockets [data-socket]').forEach(btn=>btn.onclick=()=>{if(!selectedAssemb
 $('#asmSnapTop').onclick=()=>{if(!selectedAssemblyId)return;scene.snapAssemblyToTop(selectedAssemblyId);syncAssemblySliders();sessionGuard.markDirty();scheduleDraftSave(400);toast('已贴齐主模型顶部，可继续微调比例和位置。');};
 $('#asmMirror').onclick=()=>{if(!selectedAssemblyId)return;try{const id=scene.mirrorAssemblyPart(selectedAssemblyId);if(id){selectedAssemblyId=id;renderAssembly();renderParts();sessionGuard.markDirty();scheduleDraftSave(400);}}catch(e){toast(e.message,true);}};
 $('#asmResetPos').onclick=()=>{if(!selectedAssemblyId)return;scene.setAssemblyTransform(selectedAssemblyId,{scale:1,scaleZ:1,trimBottom:0,x:0,y:1.35,z:0,rotX:0,rotY:0,rotZ:0});syncAssemblySliders();sessionGuard.markDirty();scheduleDraftSave(400);};
-$('#assemblyRemove').onclick=()=>{if(!selectedAssemblyId||!confirm('移除当前选中的拼装部件？'))return;scene.removeAssemblyPart(selectedAssemblyId);selectedAssemblyId=null;renderAssembly();renderParts();sessionGuard.markDirty();scheduleDraftSave(400);toast('已移除该拼装部件。');};
+$('#assemblyRemove').onclick=()=>{if(!selectedAssemblyId||!confirm('移除当前选中的拼装部件？'))return;scene.removeAssemblyPart(selectedAssemblyId);selectedAssemblyId=null;renderAssembly();renderParts();updateMeshStats();sessionGuard.markDirty();scheduleDraftSave(400);toast('已移除该拼装部件。');};
 $('#generateBtn').onclick=()=>{if(state.busy)return;if(!state.modelLoaded)return toast('请先导入模型。',true);if(!state.useServerConfig){openAPI();return toast('请先在「接口设置」里保存你的 API 密钥。');}const extra=$('#promptInput').value.trim();if(state.mode==='edits'&&state.channel==='color'&&!hasReferences())return toast('请先上传至少一张参考图片。',true);if(state.mode==='generations'&&!extra)return toast('纯文字生成需要填写补充要求。',true);state.webRelay=null;$('#webRelayModal')?.classList.remove('open');const closeup=$('#closeupToggle').checked,activeRefs=state.mode==='edits'?resolveRefsForView():[],prompt=state.mode==='edits'?buildGenerationPrompt({channel:state.channel,extra,closeup,references:activeRefs,primaryIndex:0}):extra;runTask('正在调用图片 API…',async()=>{const requestedChannel=state.channel;const body={...state.api,model:$('#modelSelect').value==='__custom'?$('#customModel').value.trim():$('#modelSelect').value,useServerConfig:state.useServerConfig,prompt,size:$('#apiSize').value.trim()||'auto',mode:state.mode};if(!body.model)throw Error('请先选择或输入图片模型。');let projectionSnapshot=null;
   // Freeze + snapshot happen synchronously in the click: no inertia frame can slip in between.
   if(state.mode==='edits'){callScene('unlockView');projectionSnapshot=await callScene('captureForGeneration');if(closeup)projectionSnapshot.edgeFeather=.12;callScene('lockView',projectionSnapshot);syncLock();body.image=projectionSnapshot.image;Object.assign(body,buildRefRequest(activeRefs));}
@@ -960,8 +963,11 @@ $('#projectBtn').onclick=()=>($('.fine-tune').open=false)||runTask(`正在烘焙
 $('#replaceUVBtn').onclick=()=>{if(state.channel==='normal'&&$('#normalSpace').value==='view')return toast('相机空间法线需要投射转换，请使用“投射并烘焙到 UV”。',true);return runTask('正在替换 UV 贴图…',async()=>{await callScene('applyUV',{channel:state.channel,size:state.size,flipY:$('#normalFlip').checked});discardSource();$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');toast(state.channel==='normal'?'法线贴图已替换。':'基础颜色贴图已替换。');});};
 for(const [slider,output,suffix] of [['overlayOpacity','overlayOpacity','%'],['scale','scale','%'],['offsetX','offsetX','%'],['offsetY','offsetY','%'],['rotation','rotation','°']])$(`#${slider}Slider`).oninput=e=>{$(`#${output}Value`).textContent=e.target.value+suffix;updateOverlay();};
 $('#overlayToggle').onclick=()=>{if(!state.source)return toast('请先上传或生成一张图片。');const visible=$('#projectionOverlay').classList.toggle('visible');$('#overlayToggle').classList.toggle('active',visible);};
+function updateMeshStats(){const badge=$('#meshStatsBadge');if(!badge)return;const text=state.modelLoaded?formatMeshStats(scene?.getModelInfo?.()):'';badge.textContent=text;badge.hidden=!text;}
 function setCompare(on){const active=!!on&&state.modelLoaded;scene.setCompareOriginal?.(active);$('#compareBtn')?.classList.toggle('active',active);if($('#compareBanner'))$('#compareBanner').hidden=!active;}
 $('#compareBtn').onclick=()=>{if(!state.modelLoaded)return toast('请先导入模型。');setCompare(!scene.isCompareOriginal?.());};
+function setWireframe(on){const active=!!on&&state.modelLoaded;scene.setWireframeOverlay?.(active);$('#wireframeBtn')?.classList.toggle('active',active);}
+$('#wireframeBtn').onclick=()=>{if(!state.modelLoaded)return toast('请先导入模型。');setWireframe(!scene.isWireframeOverlay?.());};
 $('#normalStrength').oninput=e=>$('#normalStrengthValue').textContent=Number(e.target.value).toFixed(1);$('#normalGenerateBtn').onclick=()=>runTask('正在生成法线贴图…',async()=>{await callScene('generateNormal',{size:state.size,strength:Number($('#normalStrength').value),flipY:false});toast('法线已生成并替换到模型。');});
 $$('[data-render]').forEach(button=>button.onclick=()=>{activateWithin('[data-render]',button);callScene('setRender',button.dataset.render).catch(e=>toast(e.message,true));});$$('[data-projection]').forEach(button=>button.onclick=()=>{activateWithin('[data-projection]',button);callScene('setProjection',button.dataset.projection).catch(e=>toast(e.message,true));});$$('[data-env]').forEach(button=>button.onclick=()=>{activateWithin('[data-env]',button);$('#viewport').className=`viewport env-${button.dataset.env}`;callScene('setEnv',button.dataset.env).catch(e=>toast(e.message,true));});
 $('#fitBtn').onclick=()=>callScene('fitView').catch(e=>toast(e.message,true));$('#zoomIn').onclick=()=>callScene('zoom',.85);$('#zoomOut').onclick=()=>callScene('zoom',1.15);$('#undoBtn').onclick=()=>runTask('正在撤销…',()=>callScene('undo'));$('#redoBtn').onclick=()=>runTask('正在重做…',()=>callScene('redo'));
@@ -1038,7 +1044,7 @@ function renderParts(){updateCutUI();const parts=scene.getParts?.()||[];$('#part
   $$('[data-part-lock]').forEach(b=>b.onclick=()=>{try{const p=parts.find(x=>x.id===b.dataset.partLock);scene.setPartLocked(p.id,!p.locked);renderParts();toast(!p.locked?`已锁定「${p.name}」贴图：显示对齐但不会被覆盖。`:`已解锁「${p.name}」贴图。`);}catch(e){toast(e.message,true);}});
   $$('[data-part-solo]').forEach(b=>b.onclick=()=>{try{scene.soloPart(b.dataset.partSolo);renderParts();}catch(e){toast(e.message,true);}});}
 $('#showAllParts').onclick=()=>{try{scene.showAllParts();renderParts();}catch(e){toast(e.message,true);}};
-$('#viewport').addEventListener('workbench-change',()=>{renderParts();syncCut();});
+$('#viewport').addEventListener('workbench-change',()=>{renderParts();syncCut();updateMeshStats();});
 // Inner-leg fill: cut each half away in turn, generate the exposed side, and only fill texels earlier layers left empty.
 $('#innerFillBtn').onclick=()=>{if(state.busy)return;try{checkCanGenerate();}catch(e){return toast(e.message,true);}
   runTask('正在切半截取内侧…',async()=>{callScene('unlockView');syncLock();const before=scene.getCut();const snaps=[];
@@ -1109,7 +1115,7 @@ document.addEventListener('keydown',e=>{
   if(e.altKey)return;
   const click=sel=>{const b=$(sel);if(b&&!b.disabled&&!b.hidden){b.click();e.preventDefault();}};
   if(k==='4')click('[data-channel="roughness"]');else if(k==='5')click('[data-channel="metalness"]');else if(k==='1')click('[data-channel="color"]');else if(k==='2')click('[data-channel="normal"]');else if(k==='3')click('[data-channel="emissive"]');
-  else if(k==='b')click('#compareBtn');else if(k==='g')click('#sixBtn');else if(k==='p')click('#projectBtn');else if(k==='f')click('#fitBtn');
+  else if(k==='b')click('#compareBtn');else if(k==='w')click('#wireframeBtn');else if(k==='g')click('#sixBtn');else if(k==='p')click('#projectBtn');else if(k==='f')click('#fitBtn');
   else if(k==='u')click(state.lightUnlit?'#litBtn':'#unlitBtn');else if(k==='e')click('#exportBtn');else if(k==='?')$('#shortcutHelp').toggleAttribute('hidden');
 });
 $('#unlitBtn').addEventListener('click',()=>state.lightUnlit=true);$('#litBtn').addEventListener('click',()=>state.lightUnlit=false);
@@ -1208,6 +1214,7 @@ async function applyLoadedSnapshot(snapshot){
     state.multi=null;
     renderFaceGrid();
     setCompare(false);
+    setWireframe(false);
     sessionGuard.reset();
 
     const ui=meta.ui||{};
@@ -1271,6 +1278,7 @@ async function applyLoadedSnapshot(snapshot){
       refreshLayers();
       renderZones();
       syncHero();
+      updateMeshStats();
     }else{
       if(state.modelLoaded||scene.getLayers?.()?.length)scene.clearModel?.();
       state.modelLoaded=false;
@@ -1283,6 +1291,7 @@ async function applyLoadedSnapshot(snapshot){
       refreshLayers();
       renderZones();
       syncHero();
+      updateMeshStats();
     }
 
     const nextCh=ui.channel&&['color','normal','emissive'].includes(ui.channel)?ui.channel:'color';

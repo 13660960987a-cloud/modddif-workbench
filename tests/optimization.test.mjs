@@ -70,6 +70,8 @@ test('buildWorkbenchHTML 包含新增原图对比、保存状态与调优默认�
   const html = buildWorkbenchHTML();
   assert.ok(html.includes('id="compareBtn"'));
   assert.ok(html.includes('id="compareBanner"'));
+  assert.ok(html.includes('id="wireframeBtn"'));
+  assert.ok(html.includes('id="meshStatsBadge"'));
   assert.ok(html.includes('id="saveBadge"'));
   assert.ok(html.includes('id="clearDraftBtn"'));
   assert.ok(html.includes('id="historyBtn"'));
@@ -209,4 +211,18 @@ test('estimateSilhouetteAlignment 精准对齐带双孔面具轮廓的缩放与�
   const closeupMask = new Uint8Array(S * S).fill(1);
   const closeupFit = estimateSilhouetteAlignment(closeupMask, closeupMask, S);
   assert.equal(closeupFit.applied, false);
+});
+
+
+import { formatMeshStats } from '../src/mesh-stats.js';
+
+test('formatMeshStats 准确格式化单网格与多部件隐藏场景的面数与顶点数', () => {
+  assert.equal(formatMeshStats(null), '');
+  assert.equal(formatMeshStats({ meshes: 0, faces: 0 }), '');
+
+  const single = formatMeshStats({ meshes: 1, visibleMeshes: 1, faces: 48210, visibleFaces: 48210, vertices: 24512, visibleVertices: 24512 });
+  assert.equal(single, '三角面 48,210 · 顶点 24,512 · 1 网格');
+
+  const partial = formatMeshStats({ meshes: 3, visibleMeshes: 2, faces: 60000, visibleFaces: 40000, vertices: 30000, visibleVertices: 20000 });
+  assert.equal(partial, '三角面 40,000 · 顶点 20,000 · 网格 2/3');
 });
