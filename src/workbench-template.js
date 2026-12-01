@@ -123,6 +123,7 @@ export function buildWorkbenchHTML() {
         <p id="generationHint" class="muted-note" hidden></p>
         <button class="generate-btn secondary-generate" id="generateBtn"><span class="spark">✦</span><span id="generateLabel">生成当前视角贴图</span></button>
         <button class="secondary-button" id="cancelGenerate" hidden>取消生成</button>
+        <button type="button" class="secondary-button relay-trigger-btn" id="webRelayBtn" title="无需 API 密钥：锁定视角，一键复制无光基准图、主参考与提示词，去 ChatGPT / Gemini 网页端生图后粘贴回来自动抠底投射">${I('copy', 14)}<span id="webRelayLabel">免 API 接力：准备当前视角素材</span></button>
         <details class="gen-settings">
           <summary>生成设置（补充要求、尺寸、抠图）</summary>
           <details class="advanced-prompt">
@@ -168,7 +169,7 @@ export function buildWorkbenchHTML() {
         <div class="viewport-guide"><span>左键旋转</span><span>右键平移</span><span>滚轮缩放</span></div>
         <div class="generation-frame" id="generationFrame" aria-hidden="true"></div>
         <div class="image-overlay" id="projectionOverlay"><img id="overlayImage" alt="当前待投射图片"></div>
-        <div class="lock-banner" id="lockBanner" hidden><span>🔒 生成视角已锁定</span><button id="bannerProject" class="primary">投射到 UV</button><button id="unlockView">放弃</button></div>
+        <div class="lock-banner" id="lockBanner" hidden><span id="lockBannerText">🔒 生成视角已锁定</span><button type="button" id="bannerRelay" class="primary" hidden>打开接力卡片</button><button id="bannerProject" class="primary">投射到 UV</button><button id="unlockView">放弃</button></div>
         <div class="compare-banner" id="compareBanner" hidden>正在对比原始贴图 · 按 <kbd>B</kbd> 返回当前贴图</div>
         <div class="step-hint" id="stepHint"></div>
         <div class="viewport-footer">
@@ -384,6 +385,55 @@ export function buildWorkbenchHTML() {
       <span class="history-summary" id="historySummary">最多保留 10 条存档</span>
     </div>
     <div class="history-list" id="historyList"></div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="webRelayModal">
+  <div class="api-modal relay-modal">
+    <div class="modal-head">
+      <div>
+        <div class="modal-kicker">无需 API · ChatGPT / Gemini 网页端通用</div>
+        <h2>免 API 网页接力 · 单视角</h2>
+      </div>
+      <span class="muted-note" id="relayStatusMeta">已锁定当前视角</span>
+      <button type="button" id="closeWebRelay" class="quiet" title="收起（保持锁定当前视角）">${I('close', 18)}</button>
+    </div>
+
+    <div class="relay-step">
+      <div class="relay-step-head">
+        <strong>① 按顺序发送图片到网页端</strong>
+        <span class="muted-note" id="relayRefNotice">先发视角基准图，再发主参考图</span>
+      </div>
+      <div class="relay-asset-grid" id="relayAssetList"></div>
+    </div>
+
+    <div class="relay-step">
+      <div class="relay-step-head">
+        <strong>② 复制完整对齐提示词</strong>
+        <button type="button" class="generate-btn relay-copy-prompt-btn" id="relayCopyPromptBtn">${I('copy', 13)}<span>一键复制提示词</span></button>
+      </div>
+      <textarea class="relay-prompt-text" id="relayPromptText" rows="5" readonly></textarea>
+    </div>
+
+    <div class="relay-step">
+      <div class="relay-step-head">
+        <strong>③ 网页端出图后，拖回/选择透明 PNG 或直接粘贴（自动保留透明底 + 轮廓对齐 + 去光影）</strong>
+      </div>
+      <div class="relay-dropzone" id="relayDropZone" tabindex="0">
+        <div class="relay-dropzone-title">推荐点 ChatGPT 查看器「下载」拿到真透明 PNG 并拖入或选择；也支持「复制图片」后直接按 <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>V</kbd></div>
+        <div class="relay-dropzone-actions">
+          <button type="button" class="generate-btn" id="relayReadClipboardBtn">${I('clipboard', 14)}<span>从剪贴板读取图片</span></button>
+          <button type="button" class="secondary-button" id="relayPickFileBtn">${I('upload', 14)}<span>选择图片文件</span></button>
+          <input id="relayFileInput" type="file" accept="image/*" hidden>
+        </div>
+        <span class="muted-note" id="relayPostHint">回图后会自动识别原生透明 PNG（不破坏模型暗部与孔洞），并自动与 3D 锁定轮廓精对齐后再去光影。</span>
+      </div>
+    </div>
+
+    <div class="relay-foot">
+      <button type="button" class="secondary-button" id="relayCancelLockBtn">放弃接力并解锁视角</button>
+      <button type="button" class="secondary-button" id="relayMinimizeBtn">收起卡片（保持锁视角）</button>
+    </div>
   </div>
 </div>`;
 }

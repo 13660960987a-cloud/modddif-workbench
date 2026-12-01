@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sampleBilinearLuminance } from '../src/matting.js';
+import { sampleBilinearLuminance, detectNativeTransparency, estimateSilhouetteAlignment } from '../src/matting.js';
 import { createSessionGuard } from '../src/session-guard.js';
 import { buildWorkbenchHTML } from '../src/workbench-template.js';
 
@@ -78,6 +78,14 @@ test('buildWorkbenchHTML 包含新增原图对比、保存状态与调优默认�
   assert.ok(html.includes('id="historyList"'));
   assert.ok(html.includes('id="saveSnapshotBtn"'));
   assert.ok(html.includes('id="newBlankProjectBtn"'));
+  assert.ok(html.includes('id="webRelayBtn"'));
+  assert.ok(html.includes('id="webRelayModal"'));
+  assert.ok(html.includes('id="relayAssetList"'));
+  assert.ok(html.includes('id="relayCopyPromptBtn"'));
+  assert.ok(html.includes('id="relayPromptText"'));
+  assert.ok(html.includes('id="relayDropZone"'));
+  assert.ok(html.includes('id="relayReadClipboardBtn"'));
+  assert.ok(html.includes('id="bannerRelay"'));
   assert.ok(html.includes('id="shortcutBtn"'));
   assert.ok(html.includes('id="aoStrength" type="range" min="0" max="250" value="60"'));
   assert.ok(html.includes('id="shadeCavity" type="range" min="0" max="100" value="55"'));
@@ -141,4 +149,64 @@ test('renderMaskOverlayPixels 在全不透明灰度蒙版下清晰区分未涂�
   // 交界内边 (1,1)：高对比度亮青轮廓线
   const e = (1 * W + 1) * 4;
   assert.ok(outData[e + 1] > 220 && outData[e + 3] > 200, `选区边界应呈现高可见亮青轮廓线，实际 [${outData[e]},${outData[e + 1]},${outData[e + 2]},${outData[e + 3]}]`);
+});
+
+test('detectNativeTransparency 准确区分原生透明 PNG 与不透明灰底图', () => {
+  const W = 24, H = 24;
+  const transparentBorder = new Uint8ClampedArray(W * H * 4);
+  const opaqueGrey = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p = (y * W + x) * 4;
+      const inCore = x >= 6 && x < 18 && y >= 6 && y < 18;
+      transparentBorder[p] = 40; transparentBorder[p + 1] = 35; transparentBorder[p + 2] = 32;
+      transparentBorder[p + 3] = inCore ? 255 : 0;
+
+      opaqueGrey[p] = 119; opaqueGrey[p + 1] = 119; opaqueGrey[p + 2] = 119;
+      opaqueGrey[p + 3] = 255;
+    }
+  }
+  assert.equal(detectNativeTransparency(transparentBorder, W, H), true);
+  assert.equal(detectNativeTransparency(opaqueGrey, W, H), false);
+});
+
+test('estimateSilhouetteAlignment 精准对齐带双孔面具轮廓的缩放与上下漂移，且安全跳过局部特写', () => {
+  const S = 128;
+  const dstMask = new Uint8Array(S * S);
+  const srcMask = new Uint8Array(S * S);
+
+  const isMaskSolid = (nx, ny) => {
+    // 椭圆面具外框：center=(0.5, 0.51), rx=0.26, ry=0.36
+    const ex = (nx - 0.5) / 0.26;
+    const ey = (ny - 0.51) / 0.36;
+    if (ex * ex + ey * ey > 1) return 0;
+    // 左右对称眼洞
+    const lEye = ((nx - 0.38) / 0.055) ** 2 + ((ny - 0.50) / 0.042) ** 2;
+    const rEye = ((nx - 0.62) / 0.055) ** 2 + ((ny - 0.50) / 0.042) ** 2;
+    if (lEye <= 1 || rEye <= 1) return 0;
+    return 1;
+  };
+
+  for (let y = 0; y < S; y++) {
+    const ny = (y + 0.5) / S;
+    for (let x = 0; x < S; x++) {
+      const nx = (x + 0.5) / S;
+      dstMask[y * S + x] = isMaskSolid(nx, ny);
+      // 模拟 ChatGPT 回图相对基准图整体放大 1.09 倍、往上偏移 0.035
+      const sxNorm = (nx - 0.5) / 1.09 + 0.5;
+      const syNorm = (ny - 0.5 + 0.035) / 1.09 + 0.5;
+      srcMask[y * S + x] = isMaskSolid(sxNorm, syNorm);
+    }
+  }
+
+  const fit = estimateSilhouetteAlignment(srcMask, dstMask, S);
+  assert.equal(fit.applied, true);
+  assert.ok(fit.afterIoU > 0.94, `期望配准后 IoU > 0.94，实际 ${fit.afterIoU}`);
+  assert.ok(fit.afterIoU > fit.beforeIoU + 0.12, `期望 IoU 显著提升，实际 ${fit.beforeIoU} -> ${fit.afterIoU}`);
+  assert.ok(fit.sx > 0.88 && fit.sx < 0.95 && fit.ty > 0.025 && fit.ty < 0.045, `期望逆缩放≈0.917、下移≈+0.035，实际 sx=${fit.sx}, ty=${fit.ty}`);
+
+  // 局部特写掩膜（四边都被前景填满）必须安全跳过，不做误缩放
+  const closeupMask = new Uint8Array(S * S).fill(1);
+  const closeupFit = estimateSilhouetteAlignment(closeupMask, closeupMask, S);
+  assert.equal(closeupFit.applied, false);
 });

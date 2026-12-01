@@ -1,7 +1,7 @@
 import './style.css';
 import { createScene } from './scene.js';
 import { buildGenerationPrompt, buildUvRefinePrompt } from './generation-prompts.js';
-import { matteImage, delightImage, emissiveFilter } from './matting.js';
+import { matteImage, alignImageToMask, delightImage, emissiveFilter } from './matting.js';
 import { detailNormal } from './normal-detail.js';
 import { createBrushMask } from './brush-mask.js';
 import { createOrmBrush } from './orm-brush.js';
@@ -12,9 +12,17 @@ import { icon as I } from './icons.js';
 import { buildWorkbenchHTML } from './workbench-template.js';
 import { createSessionGuard } from './session-guard.js';
 import { createProjectStore, canvasToPngBlob, dataUrlToBlob, blobToDataUrl } from './project-store.js';
+import {
+  buildWebRelayItems,
+  buildWebRelayPrompt,
+  copyImageDataUrlToClipboard,
+  copyTextToClipboard,
+  readImageFileFromClipboardEvent,
+  readImageBlobFromSystemClipboard,
+} from './web-relay.js';
 
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
-const state={modelLoaded:false,abort:null,timer:null,channel:'color',mode:'edits',size:4096,projSeq:0,source:null,sources:{color:null,normal:null,emissive:null},reference:null,references:[],activeRefId:null,refOnlyActive:false,selected:null,busy:false,useServerConfig:false,serverConfig:null,api:{baseUrl:'https://api.openai.com/v1',model:'gpt-image-2',apiKey:''}};
+const state={modelLoaded:false,abort:null,timer:null,channel:'color',mode:'edits',size:4096,projSeq:0,source:null,sources:{color:null,normal:null,emissive:null},webRelay:null,reference:null,references:[],activeRefId:null,refOnlyActive:false,selected:null,busy:false,useServerConfig:false,serverConfig:null,api:{baseUrl:'https://api.openai.com/v1',model:'gpt-image-2',apiKey:''}};
 try{const previous=JSON.parse(localStorage.getItem('modddif-api')||'null');if(previous){state.api.baseUrl=previous.baseUrl||previous.base||state.api.baseUrl;state.api.model=previous.model||state.api.model;}localStorage.removeItem('modddif-api');const saved=JSON.parse(localStorage.getItem('texture-workbench-config')||'{}');state.api.baseUrl=saved.baseUrl||state.api.baseUrl;state.api.model=saved.model||state.api.model;}catch{}
 document.title='映纹工坊 · 3D 贴图工作台';
 $('#app').innerHTML=buildWorkbenchHTML();
@@ -273,6 +281,8 @@ function resetWorkspaceUI(){
   restoredPartKeys.clear();
   state.modelLoaded=false;
   state.multi=null;
+  state.webRelay=null;
+  $('#webRelayModal')?.classList.remove('open');
   renderFaceGrid();
   state.sources={color:null,normal:null,emissive:null};
   discardSource({skipSave:true});
@@ -457,8 +467,18 @@ function openAPI(){$('#apiKey').value='';$('#apiModal').classList.add('open');se
 function readDataURL(file){return new Promise((resolve,reject)=>{if(!file?.type.startsWith('image/'))return reject(Error('请选择 PNG、JPG 或 WebP 图片。'));if(file.size>500*1024*1024)return reject(Error('图片超过 500 MB，请先压缩。'));const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('图片读取失败。'));reader.readAsDataURL(file);});}
 async function loadSource(url,name='生成图片',projectionSnapshot=null,generation=null,{skipSave=false,silent=false,blobKey=null}={}){state.uvMatch=projectionSnapshot?0:await (scene.uvMatchScore?.(url,name)||0);const image=new Image();image.src=url;await image.decode();state.source={url,name,projectionSnapshot,generation,width:image.naturalWidth,height:image.naturalHeight,blobKey:blobKey||`pending:${state.channel}:${crypto.randomUUID()}`};state.sources[state.channel]=state.source;await callScene('setTexture',url,{channel:state.channel,name});const sp=$('#sourcePreview');sp.classList.add('has-image');sp.innerHTML='<img alt="待投射贴图"><span class="preview-zoom-tip">点击看全图</span>';sp.querySelector('img').src=url;$('#overlayImage').src=url;resetBrush();$('#sourceMeta').textContent=`${name}${projectionSnapshot?' · 已锁定生成视角':''}`;$('#downloadSource').disabled=false;if(projectionSnapshot)callScene('lockView',projectionSnapshot);syncLock();$('#projectionOverlay').classList.add('visible');$('#overlayToggle').classList.add('active');updateOverlay();updateSizeFacts();updateButtons();if(!generation&&!silent)toast(state.uvMatch>.7?`这张图和模型 UV 吻合（${Math.round(state.uvMatch*100)}%），已把「直接替换」设为主按钮。`:'图片已加载，转到对应角度后投射。');if(!skipSave)scheduleDraftSave(500);}
 // Three independent numbers: what we asked for, what the provider really returned, what the UV bake will be.
-function updateSizeFacts(){const src=state.source;$('#sizeFacts').hidden=!src;if(!src)return;const g=src.generation;$('#factRequested').textContent=g?.requestedSize||'—（上传图片）';const native=g?.requestedSize&&/^\d+x\d+$/.test(g.requestedSize)&&g.requestedSize!==`${src.width}x${src.height}`;$('#factActual').textContent=`${src.width} × ${src.height}${native?' · 与请求不符':''}`;$('#factActual').classList.toggle('warn',!!native);const bake=state.size;$('#factBake').textContent=`${bake} × ${bake}${src.width<bake?` · 由 ${src.width}px 图片投射，非原生细节`:''}`;$('#factActual').textContent+=g?.matte?` · 已抠底 ${(g.matte.removed*100).toFixed(0)}%`:'';$('#factTime').textContent=g?.timing?`${(g.timing.totalMs/1000).toFixed(1)} 秒${g.timing.upstreamMs?`（服务商 ${(g.timing.upstreamMs/1000).toFixed(1)} 秒）`:''}${g.timing.retries?` · 重试 ${g.timing.retries} 次`:''}`:'—';}
-function syncLock(){const locked=!!scene?.isViewLocked?.();$('#lockBanner').hidden=!locked;$('#fitBtn').disabled=locked;$$('[data-projection]').forEach(b=>b.disabled=locked);$('#zoomIn').disabled=$('#zoomOut').disabled=locked;}
+function updateSizeFacts(){const src=state.source;$('#sizeFacts').hidden=!src;if(!src)return;const g=src.generation;$('#factRequested').textContent=g?.requestedSize||'—（上传图片）';const native=g?.requestedSize&&/^\d+x\d+$/.test(g.requestedSize)&&g.requestedSize!==`${src.width}x${src.height}`;$('#factActual').textContent=`${src.width} × ${src.height}${native?' · 与请求不符':''}`;$('#factActual').classList.toggle('warn',!!native);const bake=state.size;$('#factBake').textContent=`${bake} × ${bake}${src.width<bake?` · 由 ${src.width}px 图片投射，非原生细节`:''}`;if(g?.matte)$('#factActual').textContent+=g.matte.nativeAlpha?` · 透明 PNG (${(g.matte.removed*100).toFixed(0)}% 透明)`:` · 已抠底 ${(g.matte.removed*100).toFixed(0)}%`;if(g?.align?.applied)$('#factActual').textContent+=` · 自动对齐 ${Math.round(g.align.beforeIoU*100)}%→${Math.round(g.align.afterIoU*100)}%`;$('#factTime').textContent=g?.timing?`${(g.timing.totalMs/1000).toFixed(1)} 秒${g.timing.upstreamMs?`（服务商 ${(g.timing.upstreamMs/1000).toFixed(1)} 秒）`:''}${g.timing.retries?` · 重试 ${g.timing.retries} 次`:''}`:'—';}
+function syncLock(){
+  const locked=!!scene?.isViewLocked?.();
+  const waitingRelay=!!(state.webRelay&&!state.webRelay.applied&&locked);
+  $('#lockBanner').hidden=!locked;
+  $('#lockBannerText').textContent=waitingRelay?'🔒 接力视角已锁定（等待粘贴回图）':'🔒 生成视角已锁定';
+  $('#bannerRelay').hidden=!waitingRelay;
+  $('#bannerProject').hidden=waitingRelay;
+  $('#fitBtn').disabled=locked;
+  $$('[data-projection]').forEach(b=>b.disabled=locked);
+  $('#zoomIn').disabled=$('#zoomOut').disabled=locked;
+}
 function updateFrame(){const f=scene?.getFrameRect?.();if(!f)return;Object.assign($('#generationFrame').style,{left:f.x+'px',top:f.y+'px',width:f.size+'px',height:f.size+'px'});Object.assign($('#projectionOverlay').style,{inset:'auto',left:f.x+'px',top:f.y+'px',width:f.size+'px',height:f.size+'px'});}
 function updateMemoryNote(){const e=scene?.memoryEstimate?.(state.size);$('#memoryNote').textContent=e&&state.size>=8192?`· 每张约 ${e.perCanvasMB} MB，烘焙峰值约 ${e.bakePeakMB} MB`:'';}
 // ── Brush mask: paint which part of the pending image gets projected ──
@@ -473,6 +493,7 @@ function updateOverlay(){$('#overlayImage').style.opacity=Number($('#overlayOpac
 function refreshLayers(){if(typeof scene?.getLayers!=='function')return;const layers=scene.getLayers()||[];if(!layers.some(l=>l.id===state.selected))state.selected=layers.at(-1)?.id??null;$('#layerCount').textContent=layers.length;$('#layerList').innerHTML=layers.length?layers.slice().reverse().map(l=>`<div class="layer-item ${l.id===state.selected?'selected':''}" data-layer="${escapeHTML(l.id)}"><button class="layer-eye" data-eye="${escapeHTML(l.id)}" title="切换图层显隐">${I(l.visible===false?'eyeOff':'eye',15)}</button><button type="button" class="layer-thumb ${l.thumbnail?'has-image':''}" data-layer-preview="${escapeHTML(l.id)}" title="点击放大查看映射内容">${l.thumbnail?`<img src="${l.thumbnail}" alt="${escapeHTML(l.name||'贴图图层')}">`:I(l.channel==='normal'?'layers':l.channel==='emissive'?'wand':'image',16)}</button><div class="layer-copy"><strong>${escapeHTML(l.name||'贴图图层')}</strong><span>${l.channel==='normal'?'法线':l.channel==='emissive'?'自发光':'基础颜色'} · ${Math.round((l.opacity??1)*100)}%</span></div></div>`).join(''):'<div class="empty-layers">投射或替换贴图后，图层会出现在这里。</div>';$$('[data-layer]').forEach(el=>{const layer=layers.find(l=>String(l.id)===el.dataset.layer);el.onclick=e=>{if(e.target.closest('[data-eye],[data-layer-preview]'))return;state.selected=layer.id;refreshLayers()};el.querySelector('[data-eye]').onclick=async()=>{await callScene('setLayer',layer.id,{visible:layer.visible===false});refreshLayers()};el.querySelector('[data-layer-preview]').onclick=()=>{const preview=scene.getLayerPreview?.(layer.id,{size:1024});if(!preview)return;const chText=layer.channel==='normal'?'法线':layer.channel==='emissive'?'自发光':'基础颜色';openLightbox({kicker:`图层映射预览 · ${chText}`,title:preview.name,src:preview.sourceUrl,uvSrc:preview.uvUrl,defaultTab:'uv',meta:preview.hasSource?'可点击右上角切换对比「投射源图」与「UV 映射结果」':'当前显示该图层全部材质合并后的 UV 映射结果'});};});const selected=layers.find(l=>l.id===state.selected);$('#opacitySlider').disabled=!selected;$('#opacitySlider').value=Math.round((selected?.opacity??1)*100);$('#opacityValue').textContent=$('#opacitySlider').value+'%';$('#deleteLayer').disabled=!selected;}
 function activateWithin(selector,button){$$(selector).forEach(b=>b.classList.toggle('active',b===button));}
 $$('[data-channel]').forEach(button=>button.onclick=async()=>{if(state.busy)return;const prev=state.channel;state.channel=button.dataset.channel;activateWithin('[data-channel]',button);
+  state.webRelay=null;$('#webRelayModal')?.classList.remove('open');
   if(state.channel==='roughness'||state.channel==='metalness'){enterOrmMode(state.channel);return;}if(prev==='roughness'||prev==='metalness')leaveOrmMode();callScene('unlockView');syncLock();$('#generateLabel').textContent=state.channel==='normal'?'生成当前视角法线':state.channel==='emissive'?'生成当前视角自发光':'生成当前视角贴图';$('#channelLabel').textContent=state.channel==='normal'?'法线贴图':state.channel==='emissive'?'自发光':'基础颜色';$('#emissiveRow').hidden=state.channel!=='emissive';$('#normalSection').hidden=state.channel!=='normal';$('#normalSpaceRow').hidden=state.channel!=='normal';$('#projectionHint').textContent=state.channel==='normal'?'局部法线 PNG 可按当前视角投射，并转换方向后烘焙到 UV。已有 UV 法线可直接替换。':'只烘焙当前视角可见表面。转动模型后可继续投射。';const savedSource=state.sources[state.channel];state.source=savedSource;if(savedSource){await loadSource(savedSource.url,savedSource.name,savedSource.projectionSnapshot,savedSource.generation,{skipSave:true,silent:true,blobKey:savedSource.blobKey});}else{$('#sourcePreview').classList.remove('has-image');$('#sourcePreview').innerHTML='<button id="sourceEmptyAgain" type="button">上传 PNG / JPG</button>';$('#sourceEmptyAgain').onclick=()=>$('#textureInput').click();$('#sourceMeta').textContent='此通道尚未加载图片';$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');}updateButtons();scheduleDraftSave(400);});
 $$('[data-generation]').forEach(button=>button.onclick=()=>{state.mode=button.dataset.generation;activateWithin('[data-generation]',button);$('#generationHint').hidden=state.mode==='edits';$('#generationHint').textContent='不使用模型视角，只按补充要求生成；结果通常无法对齐模型。';scheduleDraftSave(400);});
 $('#resolutionSelect').onchange=e=>{const size=Number(e.target.value),limits=scene.getGpuLimits?.(),max=limits&&Math.min(limits.maxTextureSize,limits.maxRenderbufferSize,limits.maxViewport);if(max&&size>max){e.target.value=String(state.size);return toast(`当前显卡最大支持 ${max}×${max}，不能使用 ${size}。`,true);}state.size=size;$('#canvasSize').textContent=`${state.size} × ${state.size}`;updateMemoryNote();updateSizeFacts();if(size>=8192)toast('已切换到 8K UV。生成图片仍是服务商返回的实际尺寸，8K 只提高烘焙和导出精度。');scheduleDraftSave(400);};
@@ -687,7 +708,7 @@ $('#asmSnapTop').onclick=()=>{if(!selectedAssemblyId)return;scene.snapAssemblyTo
 $('#asmMirror').onclick=()=>{if(!selectedAssemblyId)return;try{const id=scene.mirrorAssemblyPart(selectedAssemblyId);if(id){selectedAssemblyId=id;renderAssembly();renderParts();sessionGuard.markDirty();scheduleDraftSave(400);}}catch(e){toast(e.message,true);}};
 $('#asmResetPos').onclick=()=>{if(!selectedAssemblyId)return;scene.setAssemblyTransform(selectedAssemblyId,{scale:1,scaleZ:1,trimBottom:0,x:0,y:1.35,z:0,rotX:0,rotY:0,rotZ:0});syncAssemblySliders();sessionGuard.markDirty();scheduleDraftSave(400);};
 $('#assemblyRemove').onclick=()=>{if(!selectedAssemblyId||!confirm('移除当前选中的拼装部件？'))return;scene.removeAssemblyPart(selectedAssemblyId);selectedAssemblyId=null;renderAssembly();renderParts();sessionGuard.markDirty();scheduleDraftSave(400);toast('已移除该拼装部件。');};
-$('#generateBtn').onclick=()=>{if(state.busy)return;if(!state.modelLoaded)return toast('请先导入模型。',true);if(!state.useServerConfig){openAPI();return toast('请先在「接口设置」里保存你的 API 密钥。');}const extra=$('#promptInput').value.trim();if(state.mode==='edits'&&state.channel==='color'&&!hasReferences())return toast('请先上传至少一张参考图片。',true);if(state.mode==='generations'&&!extra)return toast('纯文字生成需要填写补充要求。',true);const closeup=$('#closeupToggle').checked,activeRefs=state.mode==='edits'?resolveRefsForView():[],prompt=state.mode==='edits'?buildGenerationPrompt({channel:state.channel,extra,closeup,references:activeRefs,primaryIndex:0}):extra;runTask('正在调用图片 API…',async()=>{const requestedChannel=state.channel;const body={...state.api,model:$('#modelSelect').value==='__custom'?$('#customModel').value.trim():$('#modelSelect').value,useServerConfig:state.useServerConfig,prompt,size:$('#apiSize').value.trim()||'auto',mode:state.mode};if(!body.model)throw Error('请先选择或输入图片模型。');let projectionSnapshot=null;
+$('#generateBtn').onclick=()=>{if(state.busy)return;if(!state.modelLoaded)return toast('请先导入模型。',true);if(!state.useServerConfig){openAPI();return toast('请先在「接口设置」里保存你的 API 密钥。');}const extra=$('#promptInput').value.trim();if(state.mode==='edits'&&state.channel==='color'&&!hasReferences())return toast('请先上传至少一张参考图片。',true);if(state.mode==='generations'&&!extra)return toast('纯文字生成需要填写补充要求。',true);state.webRelay=null;$('#webRelayModal')?.classList.remove('open');const closeup=$('#closeupToggle').checked,activeRefs=state.mode==='edits'?resolveRefsForView():[],prompt=state.mode==='edits'?buildGenerationPrompt({channel:state.channel,extra,closeup,references:activeRefs,primaryIndex:0}):extra;runTask('正在调用图片 API…',async()=>{const requestedChannel=state.channel;const body={...state.api,model:$('#modelSelect').value==='__custom'?$('#customModel').value.trim():$('#modelSelect').value,useServerConfig:state.useServerConfig,prompt,size:$('#apiSize').value.trim()||'auto',mode:state.mode};if(!body.model)throw Error('请先选择或输入图片模型。');let projectionSnapshot=null;
   // Freeze + snapshot happen synchronously in the click: no inertia frame can slip in between.
   if(state.mode==='edits'){callScene('unlockView');projectionSnapshot=await callScene('captureForGeneration');if(closeup)projectionSnapshot.edgeFeather=.12;callScene('lockView',projectionSnapshot);syncLock();body.image=projectionSnapshot.image;Object.assign(body,buildRefRequest(activeRefs));}
   const controller=new AbortController();state.abort=controller;const started=performance.now();$('#cancelGenerate').hidden=false;
@@ -695,7 +716,7 @@ $('#generateBtn').onclick=()=>{if(state.busy)return;if(!state.modelLoaded)return
   try{const response=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});const result=await response.json();if(!response.ok)throw Error(result.error?.message||result.error||`接口请求失败（${response.status}）`);if(!result.image)throw Error('接口没有返回可用图片。');
     const generation={model:body.model,requestedSize:result.requestedSize||body.size,timing:{...(result.timing||{}),totalMs:Math.round(performance.now()-started)}};
     if(state.channel!==requestedChannel)throw Error('生成期间切换了通道，结果已丢弃。');
-    const matted=requestedChannel==='normal'?await prepareNormal(result.image,projectionSnapshot):await autoMatte(result.image,projectionSnapshot,requestedChannel);generation.matte=matted.matte;generation.original=matted.original;generation.normalDetail=!!matted.detail;
+    const matted=requestedChannel==='normal'?await prepareNormal(result.image,projectionSnapshot):await autoMatte(result.image,projectionSnapshot,requestedChannel,{closeup});generation.matte=matted.matte;generation.align=matted.align;generation.original=matted.original;generation.normalDetail=!!matted.detail;
     const seq=++state.projSeq;
     const shotName=closeup?`局部细节 #${seq}`:(requestedChannel==='normal'?`当前视角法线 #${seq}`:requestedChannel==='emissive'?`当前视角自发光 #${seq}`:`当前视角颜色 #${seq}`);
     await loadSource(matted.image,shotName,projectionSnapshot,generation);for(const id of ['offsetX','offsetY','rotation'])$(`#${id}Slider`).value=0;$('#scaleSlider').value=100;for(const [k,v] of [['scale','100%'],['offsetX','0%'],['offsetY','0%'],['rotation','0°']])$(`#${k}Value`).textContent=v;updateOverlay();if(state.channel==='normal'&&projectionSnapshot)$('#normalSpace').value=matted.space||'view';
@@ -704,11 +725,234 @@ $('#generateBtn').onclick=()=>{if(state.busy)return;if(!state.modelLoaded)return
   finally{clearInterval(state.timer);state.abort=null;$('#cancelGenerate').hidden=true;$('#generateLabel').textContent=state.channel==='normal'?'生成当前视角法线':state.channel==='emissive'?'生成当前视角自发光':'生成当前视角贴图';}});};
 $('#closeupToggle').onchange=e=>{$('#closeupNote').hidden=!e.target.checked;$('#generateLabel').textContent=e.target.checked?'生成局部细节':(state.channel==='normal'?'生成当前视角法线':state.channel==='emissive'?'生成当前视角自发光':'生成当前视角贴图');scheduleDraftSave(400);};
 $('#cancelGenerate').onclick=()=>state.abort?.abort();
-function discardSource({skipSave=false}={}){callScene('unlockView');state.source=null;state.sources[state.channel]=null;$('#sourcePreview').classList.remove('has-image');$('#sourcePreview').innerHTML='<button id="sourceEmptyAgain" type="button">上传 PNG / JPG</button>';$('#sourceEmptyAgain').onclick=()=>$('#textureInput').click();$('#sourceMeta').textContent='尚未加载图片';$('#downloadSource').disabled=true;$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');syncLock();updateSizeFacts();updateButtons();if(!skipSave&&!draftState.restoring)scheduleDraftSave(400);}
-$('#unlockView').onclick=$('#discardBtn').onclick=()=>{if(state.busy)return;if(state.source?.generation&&!confirm('放弃这张生成结果？放弃后需要重新生成。'))return;discardSource();toast('已放弃，视角可以自由转动了。');};
+function discardSource({skipSave=false}={}){state.webRelay=null;$('#webRelayModal')?.classList.remove('open');callScene('unlockView');state.source=null;state.sources[state.channel]=null;$('#sourcePreview').classList.remove('has-image');$('#sourcePreview').innerHTML='<button id="sourceEmptyAgain" type="button">上传 PNG / JPG</button>';$('#sourceEmptyAgain').onclick=()=>$('#textureInput').click();$('#sourceMeta').textContent='尚未加载图片';$('#downloadSource').disabled=true;$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');syncLock();updateSizeFacts();updateButtons();if(!skipSave&&!draftState.restoring)scheduleDraftSave(400);}
+$('#unlockView').onclick=$('#discardBtn').onclick=()=>{if(state.busy)return;if(state.webRelay&&!state.webRelay.applied&&!state.source){clearWebRelay({unlock:true});toast('已放弃网页接力，视角已解锁。');return;}if(state.source?.generation&&!confirm('放弃这张生成结果？放弃后需要重新生成。'))return;discardSource();toast('已放弃，视角可以自由转动了。');};
 $('#bannerProject').onclick=()=>$('#projectBtn').click();
+
+// ── 免 API 网页接力（单视角复制基准图/主参考/提示词 → ChatGPT / Gemini 生图 → 粘贴抠底投射） ──
+function clearWebRelay({unlock=false}={}){
+  state.webRelay=null;
+  $('#webRelayModal')?.classList.remove('open');
+  if(unlock)callScene('unlockView');
+  syncLock();
+}
+
+function refreshWebRelayData(){
+  const relay=state.webRelay;
+  if(!relay||relay.applied)return;
+  const activeRefs=resolveRefsForView();
+  const extra=$('#promptInput')?.value?.trim()||'';
+  const closeup=!!$('#closeupToggle')?.checked;
+  const useTransparent=relay.channel==='color'&&!!relay.snapshot?.mask;
+  relay.references=activeRefs;
+  relay.refOnlyActive=!!state.refOnlyActive;
+  relay.extra=extra;
+  relay.closeup=closeup;
+  relay.items=buildWebRelayItems({
+    viewportImage:useTransparent?relay.snapshot.mask:relay.snapshot.image,
+    transparentViewport:useTransparent,
+    references:activeRefs,
+    roleMap:REF_ROLE_MAP,
+  });
+  relay.prompt=buildWebRelayPrompt({
+    channel:relay.channel,
+    extra,
+    closeup,
+    references:activeRefs,
+    primaryIndex:0,
+    refOnlyActive:!!state.refOnlyActive,
+  });
+}
+
+function renderWebRelayModal(){
+  const relay=state.webRelay;
+  if(!relay)return;
+  refreshWebRelayData();
+  const chName=relay.channel==='normal'?'法线':relay.channel==='emissive'?'自发光':'基础颜色';
+  $('#relayStatusMeta').textContent=`通道：${chName}${relay.closeup?' · 局部放大':''} · 1536×1536 视角已锁定`;
+  const activeRef=relay.references?.[0]||null;
+  if(activeRef){
+    const roleText=REF_ROLE_MAP[activeRef.role]||'通用';
+    $('#relayRefNotice').textContent=relay.refOnlyActive
+      ?`仅看此图模式：当前只发送主参考「${activeRef.name||'参考图'}（${roleText}）」`
+      :`已选中「${activeRef.name||'参考图'}（${roleText}）」作为主参考（共 ${relay.references.length} 张参考图）`;
+  }else{
+    $('#relayRefNotice').textContent='当前未上传参考图（可直接使用基准图 + 提示词，或收起弹窗先传参考图）';
+  }
+
+  $('#relayAssetList').innerHTML=relay.items.map(item=>`
+    <div class="relay-asset-card ${item.kind}${item.isPrimary?' primary':''}">
+      <span class="relay-asset-badge">${escapeHTML(item.badge)}</span>
+      <div class="relay-asset-thumb"><img src="${item.dataUrl}" alt="${escapeHTML(item.title)}"></div>
+      <div class="relay-asset-title" title="${escapeHTML(item.title)}">${escapeHTML(item.title)}</div>
+      <div class="relay-asset-actions">
+        <button type="button" class="primary" data-relay-copy="${item.index}" title="复制图片到剪贴板，去网页端直接 Ctrl/Cmd+V 粘贴">复制图片</button>
+        <button type="button" data-relay-dl="${item.index}" title="保存为本地 PNG 文件">下载</button>
+      </div>
+    </div>`).join('');
+
+  $$('[data-relay-copy]').forEach(btn=>btn.onclick=async()=>{
+    const item=relay.items.find(x=>x.index===Number(btn.dataset.relayCopy));
+    if(!item)return;
+    try{
+      await copyImageDataUrlToClipboard(item.dataUrl);
+      btn.textContent='✓ 已复制';
+      setTimeout(()=>{if(document.body.contains(btn))btn.textContent='复制图片';},1500);
+      toast(`已复制「${item.badge}」，切到 ChatGPT / Gemini 直接粘贴即可。`);
+    }catch{
+      download(item.dataUrl,item.fileName);
+      toast(`浏览器禁止直接写入剪贴板图片，已为你下载「${item.fileName}」。`);
+    }
+  });
+  $$('[data-relay-dl]').forEach(btn=>btn.onclick=()=>{
+    const item=relay.items.find(x=>x.index===Number(btn.dataset.relayDl));
+    if(item)download(item.dataUrl,item.fileName);
+  });
+
+  $('#relayPromptText').value=relay.prompt;
+  const copyBtn=$('#relayCopyPromptBtn');
+  if(copyBtn)copyBtn.querySelector('span').textContent='一键复制提示词';
+}
+
+function openWebRelayModal(){
+  if(!state.webRelay)return;
+  renderWebRelayModal();
+  $('#webRelayModal').classList.add('open');
+}
+
+async function startWebRelay(){
+  if(state.busy)return;
+  if(!state.modelLoaded)return toast('请先导入模型。',true);
+  if(state.channel==='roughness'||state.channel==='metalness'){
+    return toast('网页接力支持颜色、法线和自发光通道，请先切换顶部通道。',true);
+  }
+  if(state.webRelay&&!state.webRelay.applied&&scene?.isViewLocked?.()){
+    openWebRelayModal();
+    return;
+  }
+  await runTask('正在抓取并锁定当前 3D 视角…',async()=>{
+    callScene('unlockView');
+    const snapshot=await callScene('captureForGeneration');
+    if($('#closeupToggle')?.checked)snapshot.edgeFeather=.12;
+    callScene('lockView',snapshot);
+    state.webRelay={
+      channel:state.channel,
+      closeup:!!$('#closeupToggle')?.checked,
+      snapshot,
+      applied:false,
+      items:[],
+      prompt:'',
+    };
+    syncLock();
+    openWebRelayModal();
+    toast('当前视角已锁定！请按卡片顺序复制图片与提示词到 ChatGPT / Gemini，生完图直接按 Cmd/Ctrl + V 粘贴回来。');
+  });
+}
+
+async function applyWebRelayImage(dataUrl,fileName='网页接力回图'){
+  const relay=state.webRelay;
+  if(!relay?.snapshot)return toast('接力视角尚未锁定，请先点击「免 API 接力：准备当前视角素材」。',true);
+  await runTask('正在按锁定视角自动抠底与去光照…',async()=>{
+    const rawImg=new Image();rawImg.src=dataUrl;await rawImg.decode();
+    const aspectDiff=Math.abs(rawImg.naturalWidth/Math.max(1,rawImg.naturalHeight)-1);
+    const requestedChannel=relay.channel;
+    if(state.channel!==requestedChannel)throw Error('接力期间切换了通道，请重新发起网页接力。');
+    const matted=requestedChannel==='normal'
+      ?await prepareNormal(dataUrl,relay.snapshot)
+      :await autoMatte(dataUrl,relay.snapshot,requestedChannel,{closeup:!!relay.closeup});
+    const generation={
+      model:`网页接力（${fileName}）`,
+      requestedSize:`${relay.snapshot.size}×${relay.snapshot.size}`,
+      timing:null,
+      matte:matted.matte,
+      align:matted.align,
+      original:matted.original,
+      normalDetail:!!matted.detail,
+    };
+    const seq=++state.projSeq;
+    const shotName=relay.closeup
+      ?`接力局部细节 #${seq}`
+      :(requestedChannel==='normal'?`接力视角法线 #${seq}`:requestedChannel==='emissive'?`接力视角自发光 #${seq}`:`接力视角颜色 #${seq}`);
+    relay.applied=true;
+    $('#webRelayModal').classList.remove('open');
+    await loadSource(matted.image,shotName,relay.snapshot,generation);
+    for(const id of ['offsetX','offsetY','rotation'])$(`#${id}Slider`).value=0;
+    $('#scaleSlider').value=100;
+    for(const [k,v] of [['scale','100%'],['offsetX','0%'],['offsetY','0%'],['rotation','0°']])$(`#${k}Value`).textContent=v;
+    updateOverlay();
+    if(requestedChannel==='normal')$('#normalSpace').value=matted.space||'view';
+    showTab('project');
+    const w=state.source.width, h=state.source.height;
+    const ratioWarn=aspectDiff>0.08?'（回图非 1:1，可在右侧精细对齐调缩放偏移后再投射）':'';
+    const matteNote=matted.matte?(matted.matte.nativeAlpha?` · 透明 PNG (${(matted.matte.removed*100).toFixed(0)}% 透明)`:` · 已抠底 ${(matted.matte.removed*100).toFixed(0)}%`):'';
+    const alignNote=matted.align?.applied?` · 自动轮廓对齐 ${Math.round(matted.align.beforeIoU*100)}%→${Math.round(matted.align.afterIoU*100)}%`:'';
+    toast(`已载入网页接力回图 ${w}×${h}${matteNote}${alignNote}。确认对齐后点「投射并烘焙到 UV」，或开启只投射一部分画笔。${ratioWarn}`,aspectDiff>0.08);
+  });
+}
+
+$('#webRelayBtn').onclick=startWebRelay;
+$('#bannerRelay').onclick=openWebRelayModal;
+$('#closeWebRelay').onclick=()=>$('#webRelayModal').classList.remove('open');
+$('#relayMinimizeBtn').onclick=()=>$('#webRelayModal').classList.remove('open');
+$('#relayCancelLockBtn').onclick=()=>{
+  clearWebRelay({unlock:true});
+  toast('已取消网页接力，视角已解锁。');
+};
+$('#relayCopyPromptBtn').onclick=async()=>{
+  const text=$('#relayPromptText')?.value||'';
+  if(!text)return;
+  try{
+    await copyTextToClipboard(text);
+    const span=$('#relayCopyPromptBtn span');
+    if(span){
+      span.textContent='✓ 已复制';
+      setTimeout(()=>{if(document.body.contains(span))span.textContent='一键复制提示词';},1500);
+    }
+    toast('完整对齐提示词已复制到剪贴板！');
+  }catch(err){
+    $('#relayPromptText')?.select();
+    toast(err.message||'请手动按 Cmd/Ctrl + C 复制上方文本框内容。',true);
+  }
+};
+$('#relayReadClipboardBtn').onclick=async()=>{
+  if(state.busy)return;
+  try{
+    const blob=await readImageBlobFromSystemClipboard();
+    const dataUrl=await readDataURL(blob);
+    await applyWebRelayImage(dataUrl,'剪贴板回图');
+  }catch(err){
+    toast(err.message||'读取剪贴板失败，请直接在网页接力窗口按 Cmd/Ctrl + V 粘贴图片。',true);
+  }
+};
+$('#relayPickFileBtn').onclick=()=>$('#relayFileInput').click();
+$('#relayFileInput').onchange=async e=>{
+  const file=e.target.files?.[0];
+  e.target.value='';
+  if(!file||state.busy)return;
+  try{await applyWebRelayImage(await readDataURL(file),file.name);}catch(err){toast(err.message,true);}
+};
+const relayZone=$('#relayDropZone');
+relayZone.ondragover=e=>{if([...(e.dataTransfer?.items||[])].some(i=>i.kind==='file')){e.preventDefault();relayZone.classList.add('dragging');}};
+relayZone.ondragleave=e=>{if(e.target===relayZone||!relayZone.contains(e.relatedTarget))relayZone.classList.remove('dragging');};
+relayZone.ondrop=async e=>{
+  e.preventDefault();relayZone.classList.remove('dragging');
+  const file=[...(e.dataTransfer?.files||[])].find(f=>f?.type?.startsWith('image/'));
+  if(!file)return toast('请拖入 PNG、JPG 或 WebP 图片。',true);
+  if(!state.busy){try{await applyWebRelayImage(await readDataURL(file),file.name);}catch(err){toast(err.message,true);}}
+};
+window.addEventListener('paste',async e=>{
+  if(state.busy||!state.webRelay||state.webRelay.applied)return;
+  const target=e.target;
+  const inEditable=target?.closest?.('input,textarea,select,[contenteditable="true"]');
+  if(inEditable&&target.id!=='relayPromptText')return;
+  const file=readImageFileFromClipboardEvent(e);
+  if(!file)return;
+  e.preventDefault();
+  try{await applyWebRelayImage(await readDataURL(file),file.name||'剪贴板接力图');}catch(err){toast(err.message||'粘贴图片处理失败。',true);}
+});
+
 // One line that always says what to do next, so the panel order never has to be guessed.
-function updateStepHint(){const hint=$('#stepHint');let text='';if(state.busy)text='';else if(!state.modelLoaded)text='① 先在左侧导入带 UV 的 GLB / OBJ';else if(scene?.isViewLocked?.())text='';else if(state.source)text='③ 已有待投射图片：点右侧「投射并烘焙到 UV」，或点「放弃」';else if(state.multi&&Object.values(state.multi.views).some(v=>v.status==='done'))text='转动检查；哪一面不满意，就在左侧六面格子里点 ↻ 重新生成';else if(state.mode==='edits'&&!hasReferences()&&state.channel==='color')text='② 上传至少一张参考图片（可多角度多图）';else text=state.multi?`要补某个角度：转过去，点「生成当前视角${state.channel==='normal'?'法线':'贴图'}」`:`② 点左侧「一键生成 6 面并投射」`;hint.textContent=text;hint.hidden=!text;}
+function updateStepHint(){const hint=$('#stepHint');let text='';if(state.busy)text='';else if(!state.modelLoaded)text='① 先在左侧导入带 UV 的 GLB / OBJ';else if(state.webRelay&&!state.webRelay.applied&&scene?.isViewLocked?.())text='📋 接力视角已锁定：去 ChatGPT / Gemini 生图后直接按 Cmd/Ctrl + V 粘贴回来';else if(scene?.isViewLocked?.())text='';else if(state.source)text='③ 已有待投射图片：点右侧「投射并烘焙到 UV」，或点「放弃」';else if(state.multi&&Object.values(state.multi.views).some(v=>v.status==='done'))text='转动检查；哪一面不满意，就在左侧六面格子里点 ↻ 重新生成';else if(state.mode==='edits'&&!hasReferences()&&state.channel==='color')text='② 上传至少一张参考图片（可多角度多图）';else text=state.multi?`要补某个角度：转过去，点「生成当前视角${state.channel==='normal'?'法线':'贴图'}」`:`② 点左侧「一键生成 6 面并投射」`;hint.textContent=text;hint.hidden=!text;}
 setInterval(updateStepHint,400);
 $('#projectBtn').onclick=()=>($('.fine-tune').open=false)||runTask(`正在烘焙 ${state.size}×${state.size} UV 贴图…`,async()=>{const t0=performance.now();
   // A painted mask restricts the bake to the brushed area; unpainted texels keep what is already there.
@@ -726,15 +970,16 @@ $('#exportBtn').onclick=()=>$('#exportModal').classList.add('open');$('#closeExp
 function download(url,name){const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}
 $('#downloadSource').onclick=()=>{if(state.source)download(state.source.url,'原始图片.png');};
 $$('.modal-backdrop').forEach(modal=>modal.onclick=e=>{if(e.target===modal)modal.classList.remove('open');});window.addEventListener('keydown',e=>{if(e.key==='Escape')$$('.modal-backdrop').forEach(m=>m.classList.remove('open'));if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();$('#generateBtn').click();}});
-// Generated images keep the grey snapshot background; cut it to alpha so projection skips it.
-async function autoMatte(image,snapshot,channel){if(channel==='normal')return {image,matte:null};
-  const t=performance.now();let url=image,matte=null;
-  if($('#matteToggle').checked&&snapshot?.mask){const r=await matteImage(image,{maskUrl:snapshot.mask,tolerance:Number($('#matteTolerance').value)});url=r.url;matte={removed:r.removed,ms:0,background:r.background};}
+// 原生透明 PNG 直接保留 Alpha 并按 3D 视角轮廓自动配准；不透明纯色背景自动抠底后配准，消除眼眶灰条与尺寸漂移。
+async function autoMatte(image,snapshot,channel,{closeup=false}={}){if(channel==='normal')return {image,matte:null,align:null};
+  const t=performance.now();let url=image,matte=null,align=null;
+  if($('#matteToggle').checked&&snapshot?.mask){const r=await matteImage(image,{maskUrl:snapshot.mask,tolerance:Number($('#matteTolerance').value)});url=r.url;matte={removed:r.removed,ms:0,background:r.background,nativeAlpha:!!r.nativeAlpha};}
+  if(channel==='color'&&!closeup&&snapshot?.mask){align=await alignImageToMask(url,snapshot.mask);if(align.applied)url=align.url;}
   // Glow is meant to be bright: delighting would treat it as a highlight and dim it.
   if($('#delightToggle').checked&&channel!=='emissive')url=(await delightImage(url,{strength:Number($('#delightStrength').value)/100})).url;
   if(channel==='emissive'){const f=await emissiveFilter(url,{maskUrl:snapshot?.mask});if(f.darkShare<.6)throw Error(`AI 没有按发光图生成（画成了普通颜色，模型上只有 ${Math.round(f.darkShare*100)}% 是黑的），这一面已跳过，可点 ↻ 重试`);url=f.url;}
   if(matte)matte.ms=Math.round(performance.now()-t);
-  return {image:url,original:image,matte};}
+  return {image:url,original:image,matte,align};}
 // AI normal images: keep relief only and project as tangent detail; raw mode keeps the old camera-space path.
 async function prepareNormal(image,snapshot){if(!$('#normalDetailOnly').checked)return {image,space:'view',detail:false};
   const r=await detailNormal(image,{maskUrl:snapshot?.mask});return {image:r.url,original:image,space:'tangent',detail:true};}

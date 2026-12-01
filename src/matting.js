@@ -48,6 +48,31 @@ function borderColor(d, w, h, ring) {
   return [mid(r), mid(g), mid(b)];
 }
 
+/**
+ * 检测图片外圈是否本身已具备透明通道（如直接生成的真透明底 PNG）。
+ * @param {Uint8ClampedArray|Uint8Array} d RGBA 像素数组
+ * @param {number} w 图像宽度
+ * @param {number} h 图像高度
+ * @returns {boolean}
+ */
+export function detectNativeTransparency(d, w, h) {
+  const ring = Math.max(2, Math.min(Math.floor(Math.min(w, h) / 3) || 1, Math.max(4, Math.round(w / 256))));
+  let total = 0, transparent = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (x >= ring && x < w - ring && y >= ring && y < h - ring) {
+        x = w - ring - 1;
+        continue;
+      }
+      if ((x + y) % 2 === 0) {
+        total++;
+        if (d[(y * w + x) * 4 + 3] < 128) transparent++;
+      }
+    }
+  }
+  return total > 0 && transparent / total >= 0.6;
+}
+
 /** 可分离方形腐蚀（最小值滤波），用于向内收缩受保护的模型轮廓。 */
 async function erode(mask, w, h, radius, maybeYield) {
   if (radius <= 0) return mask;
@@ -144,13 +169,14 @@ export function sampleBilinearLuminance(sd, size, fx, fy, fallback) {
 }
 
 /**
- * 自动抠除与边缘连通的纯色/灰色背景，保留并柔化模型主体边缘。
+ * 自动识别原生透明 PNG 或抠除与边缘/孔洞连通的纯色背景，保留并柔化模型主体边缘。
+ * 针对不透明灰底回图，若纯平背景色从孔洞/外缘渗入轮廓保护区，允许仅在极平坦无纹理区域穿透清除。
  * @param {string} imageUrl 待抠图图片 URL
  * @param {object} options
  * @param {string} [options.maskUrl] 视角截图轮廓 PNG（alpha > 0 为模型）
  * @param {number} [options.tolerance] 与背景色的单通道容差（0–255）
  * @param {number} [options.protect] 向内保护比例（相对图像宽度）
- * @returns {Promise<{url:string,width:number,height:number,removed:number,background:number[]}>}
+ * @returns {Promise<{url:string,width:number,height:number,removed:number,background:number[]|null,nativeAlpha:boolean}>}
  */
 export async function matteImage(imageUrl, { maskUrl = null, tolerance = 22, protect = 0.012 } = {}) {
   const maybeYield = createYielder();
@@ -158,6 +184,21 @@ export async function matteImage(imageUrl, { maskUrl = null, tolerance = 22, pro
   const w = image.naturalWidth, h = image.naturalHeight, n = w * h;
   const { canvas, ctx, data } = pixelsOf(image, w, h), d = data.data;
   try {
+    // 分支 A：原生透明背景 PNG 直接无损保留自带 Alpha，避免 RGB(0,0,0) 被误当成背景或被保护区回填黑块
+    if (detectNativeTransparency(d, w, h)) {
+      let transparentCount = 0;
+      for (let i = 0; i < n; i++) {
+        const aIdx = i * 4 + 3;
+        if (d[aIdx] <= 8) d[aIdx] = 0;
+        if (d[aIdx] < 128) transparentCount++;
+        if ((i & 262143) === 0) await maybeYield();
+      }
+      ctx.putImageData(data, 0, 0);
+      const url = canvas.toDataURL('image/png');
+      return { url, width: w, height: h, removed: transparentCount / n, background: null, nativeAlpha: true };
+    }
+
+    // 分支 B：不透明纯色/灰底图，使用受保护轮廓 + 孔洞纯平穿透 BFS 抠底
     const bg = borderColor(d, w, h, Math.max(4, Math.round(w / 256)));
 
     let core = null, inside = null;
@@ -171,16 +212,33 @@ export async function matteImage(imageUrl, { maskUrl = null, tolerance = 22, pro
       core = await erode(inside, w, h, Math.max(2, Math.round(w * protect)), maybeYield);
     }
 
+    const coreTol = Math.max(8, Math.round(tolerance * 0.55));
+    const isFlatBackground = i => {
+      const p = i * 4;
+      const r = d[p], g = d[p + 1], b = d[p + 2];
+      if (Math.abs(r - bg[0]) > coreTol || Math.abs(g - bg[1]) > coreTol || Math.abs(b - bg[2]) > coreTol) {
+        return false;
+      }
+      const x = i % w, y = (i - x) / w;
+      const diffAt = q => Math.max(Math.abs(d[q] - r), Math.abs(d[q + 1] - g), Math.abs(d[q + 2] - b));
+      if (x > 0 && diffAt((i - 1) * 4) > 8) return false;
+      if (x < w - 1 && diffAt((i + 1) * 4) > 8) return false;
+      if (y > 0 && diffAt((i - w) * 4) > 8) return false;
+      if (y < h - 1 && diffAt((i + w) * 4) > 8) return false;
+      return true;
+    };
+
     const isBackground = i => {
       const p = i * 4;
-      return Math.abs(d[p] - bg[0]) <= tolerance && Math.abs(d[p + 1] - bg[1]) <= tolerance && Math.abs(d[p + 2] - bg[2]) <= tolerance && !(core && core[i]);
+      if (core && core[i]) return isFlatBackground(i);
+      return Math.abs(d[p] - bg[0]) <= tolerance && Math.abs(d[p + 1] - bg[1]) <= tolerance && Math.abs(d[p + 2] - bg[2]) <= tolerance;
     };
     const removed = new Uint8Array(n), queue = new Int32Array(n);
     let head = 0, tail = 0;
     const push = i => { if (!removed[i] && isBackground(i)) { removed[i] = 1; queue[tail++] = i; } };
     for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
     for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
-    // 把手、镂空等不接触外框的内部孔洞，从轮廓外区域补充种子点
+    // 把手、眼洞等不接触外框的内部孔洞，从轮廓外区域补充种子点
     if (inside) for (let i = 0; i < n; i++) if (!inside[i]) push(i);
     let steps = 0;
     while (head < tail) {
@@ -203,7 +261,197 @@ export async function matteImage(imageUrl, { maskUrl = null, tolerance = 22, pro
     }
     ctx.putImageData(data, 0, 0);
     const url = canvas.toDataURL('image/png');
-    return { url, width: w, height: h, removed: removedCount / n, background: bg };
+    return { url, width: w, height: h, removed: removedCount / n, background: bg, nativeAlpha: false };
+  } finally {
+    releaseCanvas(canvas);
+  }
+}
+
+function maskBounds(mask, size) {
+  let minX = size, maxX = -1, minY = size, maxY = -1;
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    for (let x = 0; x < size; x++) {
+      if (!mask[row + x]) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  return {
+    minX, maxX, minY, maxY,
+    w: maxX >= minX ? maxX - minX + 1 : 0,
+    h: maxY >= minY ? maxY - minY + 1 : 0,
+    cx: (minX + maxX) * 0.5,
+    cy: (minY + maxY) * 0.5,
+  };
+}
+
+/**
+ * 基于轮廓 IoU（含外缘及眼洞等内部孔洞）估计生成图相对 3D 锁定视角掩膜的最优缩放与平移。
+ * 用于自动修正网页端或 API 生图被参考图构图带偏引起的放大/缩小和上下左右漂移。
+ * @param {Uint8Array} srcMask 源图二值掩膜（长度 size*size）
+ * @param {Uint8Array} dstMask 3D 视角二值掩膜（长度 size*size）
+ * @param {number} size 采样正方形边长
+ * @returns {{applied:boolean,sx:number,sy:number,tx:number,ty:number,beforeIoU:number,afterIoU:number,reason?:string}}
+ */
+export function estimateSilhouetteAlignment(srcMask, dstMask, size) {
+  const skipped = { applied: false, sx: 1, sy: 1, tx: 0, ty: 0, beforeIoU: 0, afterIoU: 0, reason: 'skipped' };
+  const total = size * size;
+  if (!total || srcMask?.length !== total || dstMask?.length !== total) return skipped;
+
+  let edgeFg = 0;
+  for (let x = 0; x < size; x++) {
+    if (dstMask[x]) edgeFg++;
+    if (dstMask[(size - 1) * size + x]) edgeFg++;
+  }
+  for (let y = 0; y < size; y++) {
+    if (dstMask[y * size]) edgeFg++;
+    if (dstMask[y * size + size - 1]) edgeFg++;
+  }
+  if (edgeFg / (4 * size) > 0.35) return skipped;
+
+  let srcCount = 0, dstCount = 0;
+  for (let i = 0; i < total; i++) {
+    if (srcMask[i]) srcCount++;
+    if (dstMask[i]) dstCount++;
+  }
+  const srcShare = srcCount / total, dstShare = dstCount / total;
+  if (srcShare < 0.01 || dstShare < 0.01 || srcShare > 0.92 || dstShare > 0.92) return skipped;
+
+  const scoreIoU = (sx, sy, tx, ty) => {
+    const invX = 1 / sx, invY = 1 / sy, half = size * 0.5;
+    const txPx = tx * size, tyPx = ty * size;
+    let inter = 0, union = 0;
+    for (let y = 0; y < size; y++) {
+      const syIdx = Math.round((y + 0.5 - half - tyPx) * invY + half - 0.5);
+      const dRow = y * size;
+      const sRow = (syIdx >= 0 && syIdx < size) ? syIdx * size : -1;
+      for (let x = 0; x < size; x++) {
+        const dVal = dstMask[dRow + x] ? 1 : 0;
+        let sVal = 0;
+        if (sRow >= 0) {
+          const sxIdx = Math.round((x + 0.5 - half - txPx) * invX + half - 0.5);
+          if (sxIdx >= 0 && sxIdx < size && srcMask[sRow + sxIdx]) sVal = 1;
+        }
+        if (dVal | sVal) {
+          union++;
+          if (dVal & sVal) inter++;
+        }
+      }
+    }
+    return union ? inter / union : 0;
+  };
+
+  const identityIoU = scoreIoU(1, 1, 0, 0);
+  const sb = maskBounds(srcMask, size), db = maskBounds(dstMask, size);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const centerShift = (sx, sy) => [
+    ((db.cx / size - 0.5) - (sb.cx / size - 0.5) * sx),
+    ((db.cy / size - 0.5) - (sb.cy / size - 0.5) * sy),
+  ];
+
+  const candidates = [{ sx: 1, sy: 1, tx: 0, ty: 0 }];
+  if (sb.w > 0 && sb.h > 0 && db.w > 0 && db.h > 0) {
+    const isoScale = clamp(Math.sqrt((db.w / sb.w) * (db.h / sb.h)), 0.65, 1.45);
+    const [txIso, tyIso] = centerShift(isoScale, isoScale);
+    candidates.push({ sx: isoScale, sy: isoScale, tx: txIso, ty: tyIso });
+
+    const sxBox = clamp(db.w / sb.w, 0.65, 1.45);
+    const syBox = clamp(clamp(db.h / sb.h, sxBox * 0.92, sxBox * 1.08), 0.65, 1.45);
+    const [txBox, tyBox] = centerShift(sxBox, syBox);
+    candidates.push({ sx: sxBox, sy: syBox, tx: txBox, ty: tyBox });
+  }
+
+  let best = candidates[0], bestIoU = identityIoU;
+  for (const cand of candidates) {
+    if (Math.abs(cand.tx) > 0.25 || Math.abs(cand.ty) > 0.25) continue;
+    const sc = scoreIoU(cand.sx, cand.sy, cand.tx, cand.ty);
+    if (sc > bestIoU) {
+      best = { ...cand };
+      bestIoU = sc;
+    }
+  }
+
+  let { sx, sy, tx, ty } = best;
+  for (const [ds, dt] of [[0.02, 0.02], [0.008, 0.008], [0.003, 0.003]]) {
+    for (let iter = 0; iter < 12; iter++) {
+      let improved = false;
+      const dirs = [
+        [ds, ds, 0, 0], [-ds, -ds, 0, 0],
+        [ds, 0, 0, 0], [-ds, 0, 0, 0],
+        [0, ds, 0, 0], [0, -ds, 0, 0],
+        [0, 0, dt, 0], [0, 0, -dt, 0],
+        [0, 0, 0, dt], [0, 0, 0, -dt],
+      ];
+      for (const [dSx, dSy, dTx, dTy] of dirs) {
+        const nsx = sx + dSx, nsy = sy + dSy, ntx = tx + dTx, nty = ty + dTy;
+        if (nsx < 0.65 || nsx > 1.45 || nsy < 0.65 || nsy > 1.45) continue;
+        if (nsy / nsx < 0.90 || nsy / nsx > 1.11) continue;
+        if (Math.abs(ntx) > 0.25 || Math.abs(nty) > 0.25) continue;
+        const sc = scoreIoU(nsx, nsy, ntx, nty);
+        if (sc > bestIoU + 1e-5) {
+          sx = nsx; sy = nsy; tx = ntx; ty = nty; bestIoU = sc;
+          improved = true;
+        }
+      }
+      if (!improved) break;
+    }
+  }
+
+  const gain = bestIoU - identityIoU;
+  const delta = Math.max(Math.abs(sx - 1), Math.abs(sy - 1), Math.abs(tx), Math.abs(ty));
+  if (bestIoU >= 0.70 && (gain >= 0.012 || (gain >= 0.006 && delta >= 0.015))) {
+    return { applied: true, sx, sy, tx, ty, beforeIoU: identityIoU, afterIoU: bestIoU };
+  }
+  return { applied: false, sx: 1, sy: 1, tx: 0, ty: 0, beforeIoU: identityIoU, afterIoU: identityIoU };
+}
+
+/**
+ * 将已抠底/透明 PNG 图像按 3D 视角轮廓掩膜做亚像素级缩放与偏移重采样，修正构图漂移。
+ * @param {string} imageUrl 含透明通道的 PNG DataURL
+ * @param {string} maskUrl 3D 锁定视角轮廓 PNG DataURL
+ * @param {object} [options]
+ * @param {number} [options.sampleSize] 轮廓采样分辨率
+ * @returns {Promise<{url:string,applied:boolean,sx:number,sy:number,tx:number,ty:number,beforeIoU:number,afterIoU:number,reason?:string}>}
+ */
+export async function alignImageToMask(imageUrl, maskUrl, { sampleSize = 128 } = {}) {
+  if (!imageUrl || !maskUrl) {
+    return { url: imageUrl, applied: false, sx: 1, sy: 1, tx: 0, ty: 0, beforeIoU: 0, afterIoU: 0 };
+  }
+  const [image, mask] = await Promise.all([loadImage(imageUrl), loadImage(maskUrl)]);
+  const srcBuf = pixelsOf(image, sampleSize, sampleSize);
+  const dstBuf = pixelsOf(mask, sampleSize, sampleSize);
+  let fit;
+  try {
+    const n = sampleSize * sampleSize;
+    const srcMask = new Uint8Array(n), dstMask = new Uint8Array(n);
+    const sd = srcBuf.data.data, dd = dstBuf.data.data;
+    for (let i = 0; i < n; i++) {
+      srcMask[i] = sd[i * 4 + 3] > 127 ? 1 : 0;
+      dstMask[i] = dd[i * 4 + 3] > 127 ? 1 : 0;
+    }
+    fit = estimateSilhouetteAlignment(srcMask, dstMask, sampleSize);
+  } finally {
+    releaseCanvas(srcBuf.canvas);
+    releaseCanvas(dstBuf.canvas);
+  }
+
+  if (!fit.applied) return { url: imageUrl, ...fit };
+
+  const w = image.naturalWidth || image.width;
+  const h = image.naturalHeight || image.height;
+  const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { url: imageUrl, ...fit, applied: false };
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(w * 0.5 + fit.tx * w, h * 0.5 + fit.ty * h);
+    ctx.scale(fit.sx, fit.sy);
+    ctx.drawImage(image, -w * 0.5, -h * 0.5, w, h);
+    return { url: canvas.toDataURL('image/png'), ...fit };
   } finally {
     releaseCanvas(canvas);
   }

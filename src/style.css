@@ -403,3 +403,36 @@ input[type=range]:disabled{opacity:.35}
   .history-info{flex:1 1 calc(100% - 80px)}
   .history-actions{width:100%;justify-content:flex-end}
 }
+
+/* ── 免 API 网页接力（单视角复制提示词/图 + 粘贴抠底投射） ───────────────────── */
+.relay-trigger-btn{width:100%;margin-top:6px;display:inline-flex;align-items:center;justify-content:center;gap:6px;border-color:#3a464d;color:#d6e4eb;background:#151c20}
+.relay-trigger-btn:hover{border-color:var(--accent);color:#fff;background:#221b19}
+.relay-modal{width:min(92vw,760px);max-height:88vh;overflow-y:auto;display:flex;flex-direction:column;gap:14px}
+.relay-step{display:flex;flex-direction:column;gap:8px;padding:11px 12px;border-radius:8px;background:#15181b;border:1px solid #282d31}
+.relay-step-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.relay-step-head strong{font-size:12.5px;color:#f2f3f0}
+.relay-step-head .muted-note{margin:0;font-size:11px}
+.relay-copy-prompt-btn{width:auto;padding:5px 11px;font-size:11.5px;min-height:0;display:inline-flex;align-items:center;gap:5px}
+.relay-asset-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px}
+.relay-asset-card{display:flex;flex-direction:column;gap:6px;padding:7px;border-radius:7px;background:#111417;border:1px solid #2a3035}
+.relay-asset-card.viewport{border-color:#446b85;background:#121b22}
+.relay-asset-card.primary{border-color:var(--accent);background:#221815}
+.relay-asset-badge{font-size:10px;font-weight:600;padding:2px 6px;border-radius:4px;background:#20252a;color:#cfd6da;align-self:flex-start}
+.relay-asset-card.viewport .relay-asset-badge{background:#1b3648;color:#93d0fa}
+.relay-asset-card.primary .relay-asset-badge{background:var(--accent);color:#140e0c}
+.relay-asset-thumb{width:100%;aspect-ratio:1/1;border-radius:5px;border:1px solid #252a2f;overflow:hidden;display:flex;align-items:center;justify-content:center;background:repeating-conic-gradient(#24282d 0% 25%,#15181b 0% 50%) 50%/12px 12px}
+.relay-asset-thumb img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}
+.relay-asset-title{font-size:11px;color:#d0d5d8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.relay-asset-actions{display:flex;gap:6px}
+.relay-asset-actions button{flex:1;padding:5px 7px;border-radius:5px;font-size:11px;border:1px solid #30363c;background:#1a1e22;color:#e0e4e6;cursor:pointer}
+.relay-asset-actions button:hover{border-color:var(--accent);color:#fff}
+.relay-asset-actions button.primary{background:#2a3035;border-color:#47525a;font-weight:600}
+.relay-prompt-text{width:100%;resize:vertical;min-height:108px;padding:8px 10px;border-radius:6px;border:1px solid #2e3439;background:#0e1012;color:#d6dbde;font:11.5px/1.55 var(--mono);outline:none}
+.relay-prompt-text:focus{border-color:var(--accent)}
+.relay-dropzone{border:1.5px dashed #3d464d;border-radius:8px;padding:16px 12px;background:#111417;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;color:#c3cbcf;transition:border-color .15s,background .15s}
+.relay-dropzone.dragging{border-color:var(--accent);background:#261a17}
+.relay-dropzone-title{font-size:12.5px;font-weight:600;color:#f3f4f2}
+.relay-dropzone-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center}
+.relay-dropzone-actions .generate-btn,.relay-dropzone-actions .secondary-button{width:auto;min-height:0;padding:6px 12px;font-size:11.5px}
+.relay-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:2px}
+.relay-foot .secondary-button{width:auto;padding:6px 12px;font-size:11.5px}
