@@ -338,7 +338,7 @@ export function buildWorkbenchHTML() {
   <div class="api-modal">
     <div class="modal-head"><div><div class="modal-kicker">图片生成接口</div><h2>连接你的 API</h2></div><button id="closeApi" class="quiet" title="关闭">${I('close', 18)}</button></div>
     <p class="modal-copy" id="apiState">还没有保存密钥。填一次即可，之后打开软件会自动连接。</p>
-    <label>接口地址<input id="apiBase" placeholder="https://lumina.tripo3d.com/v1" value="https://lumina.tripo3d.com/v1"></label>
+    <label>接口地址<input id="apiBase" placeholder="https://api.openai.com/v1" value=""></label>
     <label>API 密钥<input id="apiKey" type="password" placeholder="粘贴你自己的密钥" autocomplete="off"></label>
     <p class="modal-copy small">密钥只保存在这台电脑上（仅你的系统账号可读），网页和其他人都看不到。</p>
     <div class="modal-foot"><button class="quiet-text" id="clearApi" hidden>清除已保存的密钥</button><button class="save-api" id="saveApi">保存并连接</button></div>

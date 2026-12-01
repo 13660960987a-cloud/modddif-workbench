@@ -159,7 +159,7 @@ test('gateway timing and retry headers are reported; no imageConfig is invented'
     assert.equal(init.body.get('imageConfig'), null);
     return new Response(JSON.stringify({data: [{b64_json: b64}]}), {headers: {'content-type': 'application/json', 'x-litellm-response-duration-ms': '1234.5', 'x-litellm-attempted-retries': '0'}});
   }, async url => {
-    const r = await post(url, {mode: 'edits', image, model: 'gemini-3-pro-image-preview', baseUrl: 'https://lumina.tripo3d.com/v1'});
+    const r = await post(url, {mode: 'edits', image, model: 'gemini-3-pro-image-preview', baseUrl: 'https://api.example.com/v1'});
     const j = await r.json();
     assert.equal(r.status, 200);
     assert.equal(j.timing.upstreamMs, 1235);

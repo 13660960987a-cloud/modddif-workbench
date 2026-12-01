@@ -99,7 +99,7 @@ async function generate(body, {fetchImpl, timeoutMs, signal}) {
   endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + `/images/${mode}`;
   const headers = apiKey ? {Authorization: `Bearer ${apiKey}`} : {};
   const params = {model: model.trim(), prompt: prompt.trim(), size, n: 1};
-  // Measured 2026-11-02: Lumina's LiteLLM proxy drops imageConfig (drop_params) and its Gemini routes
+  // Measured 2026-11-02: Some OpenAI-compatible LiteLLM proxies drop imageConfig (drop_params) and Gemini routes
   // return 1024×1024 regardless, so no unverified extra parameters are sent.
   for (const key of ['quality', 'background', 'output_format', 'response_format']) {
     if (body[key] != null) {
@@ -284,7 +284,7 @@ export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs =
       if (body.useServerConfig) {
         if (!origin || !origins.has(origin)) throw new ApiError('本地密钥调用需要工作台页面的来源验证。', 403);
         const config = configLoader();
-        if (!config.configured) throw new ApiError('下载目录 .env 中没有可用的 LUMINA 配置。');
+        if (!config.configured) throw new ApiError('本机配置文件中没有可用的 API 配置。');
         if (body.baseUrl && normalizeBaseUrl(body.baseUrl).href !== normalizeBaseUrl(config.baseUrl).href) throw new ApiError('本地密钥只能发送到 .env 配置的服务地址。', 403);
         body = {...body, baseUrl:config.baseUrl, apiKey:config.apiKey, model:body.model || config.model};
       }
