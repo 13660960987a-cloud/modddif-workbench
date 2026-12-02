@@ -1,286 +1,116 @@
-# 映纹工坊 · 3D 贴图工作台
+**English** | [简体中文](README.zh-CN.md) | [Full English Tutorial](docs/TUTORIAL_EN.md) | [X Launch Kit](docs/SOCIAL_LAUNCH_X.md)
 
-给带 UV 的 3D 模型一键生成 4K 贴图的本地工具。导入模型与多角度参考图后，既可直接调用图像 API 从 6 个方向自动生图、去光影并烘焙到 UV，也可以**无需任何 API 密钥**，使用「**免 API 网页接力**」搭配 `ChatGPT` / `Gemini` 网页会员直接生出透明底 PNG 并自动对齐烘焙。之后还可以实时查看面数与拓扑网格、分材质、烘焙 AO，导出 UE5 / Unity 能直接用的 BaseColor、Normal、ORM 贴图，全流程支持本地多历史版本自动暂存。
+# Yingwen Workbench (映纹工坊) — Local 4K PBR Texture & Normal Repair Studio for 3D Models
 
-界面全中文，不用写提示词，也不用写代码。
+An open-source, zero-lock-in local workstation for upgrading **AI-generated or scan-based UV 3D models** (`Tripo3D`, `Meshy`, `Rodin`, photogrammetry) to **true 4096×4096 production-grade PBR textures**.
 
-![映纹工坊 4K 贴图实测成品（傩戏黑角面具）](docs/images/13-mask-baked-4k.png)
+Fix blurry AI textures, baked-in lighting, muddy normal maps, and over-embossed flat garment prints with a unified visual pipeline: **6-View / Zero-API Web Relay Albedo → Native 4K Color-Aligned Multi-Frequency Normal Synthesis → 3D + 2D UV Split-View Island Masking → PBR Material Zones, 4K AO, and One-Click Unreal Engine 5 / Blender / Unity Export**.
 
-> **v1.7.0 发布包已同步全部最新特性**：免 API 网页接力（透明底 PNG 直通 + 自动轮廓对齐）、多参考图主次选择、拓扑网格与实时面数统计、本地 IndexedDB 多历史快照存档。直接到右侧 **Releases** 下载对应系统安装包即可解压使用。
-
----
-
-## 实测案例：傩戏黑角面具（零 API + 透明 PNG + 自动轮廓对齐）
-
-用高精写实雕像/傩戏面具模型（`面具_攻击黑角.fbx`，`10,589` 三角面 / `31,767` 顶点 / `1` 网格）搭配正/侧/背三视图参考，全程**不填 API 密钥**，仅通过 `ChatGPT` 网页端会员完成单视角接力上色与 4K UV 烘焙的真实实测：
-
-| 流程环节 | 实测效果与关键数据 |
-|---|---|
-| **① 模型与网格检查** | 导入 FBX 并设为正面，左上角实时显示三角面与顶点数；底部开关「网格」（快捷键 `W`）可叠看橙色拓扑线框 |
-| **② 免 API 接力素材准备** | 自动生成 **1536×1536 透明底无光视角图（图 1）**，按主/辅顺序编排参考图并生成强约束真透明 PNG 对齐提示词 |
-| **③ ChatGPT 网页出图** | 传入 4 张图与提示词后直接生成 `1254 × 1254` 真 `RGBA` 透明底鬼面具 PNG（眼窝、张口镂空均透明） |
-| **④ 自动轮廓配准与 4K 烘焙** | 拖回工作台自动无损保留 `透明 PNG (66% 透明)`，并自动将回图相对 3D 掩膜轮廓 **IoU 从 `79%` 拉齐到 `95%`**，眼眶与双角边缘无灰边；**`0.3 秒` 完成 `4096×4096` UV 烘焙** |
-
-![拓扑网格叠加与实时面数](docs/images/15-wireframe-stats.png)
-
-![免 API 网页接力卡片](docs/images/11-web-relay-modal.png)
-
-![回传透明 PNG 与自动轮廓对齐 79%→95%](docs/images/12-mask-auto-align.png)
-
-![眼眶与眉骨近景细节（零灰边残留）](docs/images/13b-mask-eyes-closeup.png)
+![3-Stage Cycles Comparison: Tripo P2 Raw 4K vs Yingwen 4K Albedo vs Yingwen True 4K Normal](docs/images/16-cycles-3stage-hero-en.png)
 
 ---
 
-## 免 API 网页接力（无 API 密钥教程）
+## What's New in `v1.8.0`
 
-没有配置图像 API 密钥，但已有 `ChatGPT` Plus / Pro 或 `Gemini` 网页会员的用户，可以按以下四步零成本在网页端完成精细贴图接力：
-
-1. **导入模型并选定主参考图**：导入带 UV 的 GLB / OBJ / FBX，转到需要贴图的一面（例如正面），在左侧上传多张参考图（最多 8 张），点选缩略图指定「`★ #1 主参考`」，并可按需切换「主看此图（综合多角度）」或「仅看此图」。
-2. **锁定视角并准备素材**：点击左侧最底部的 **「免 API 接力：准备当前视角素材」**。工作台会自动锁定当前 3D 视角，打开接力卡片：
-   - **图 1（必发视角基准）**：颜色通道下自动生成 `1536×1536` **真透明底无光视角图**；
-   - **图 2 起**：自动按选中的主参考与辅助视角顺序排号；
-   - **提示词**：点击右上角 **「一键复制提示词」**，已写好严格同比例/同构图与真透明底（含眼窝等内部镂空）强约束规则。
-3. **去网页端生成并下载真透明 PNG**：打开 `ChatGPT` / `Gemini` 网页端，按「图 1 → 图 2 → …」顺序粘贴或上传图片与提示词并发送。生图完成后，**推荐点击图片查看器的「↓ 下载」按钮保存 PNG 文件**（可 100% 保留原生 RGBA 透明通道；也支持直接右键「复制图片」）。
-4. **拖回自动对齐并 4K 烘焙**：回到映纹工坊，直接把下载的 PNG 拖入接力窗（或按 `Cmd/Ctrl + V` 粘贴）。工作台会自动识别原生透明 PNG（或对不透明图执行防孔洞渗底抠图），按 3D 锁定轮廓自动完成**亚像素级缩放与偏移配准**并去光影。确认对齐后点击 **「投射并烘焙到 UV」**（同样支持「只投射一部分」画笔局部覆盖）。
+- **4-Language UI (Zero Reload Switch)**: Full native translation for **`English (en)`**, **`简体中文 (zh-CN)`**, **`日本語 (ja)`**, and **`한국어 (ko)`** — auto-detected from `?lang=`, `localStorage`, or system locale, and switchable live from the top bar.
+- **True 4K Native Sharp Normal Synthesis + Hemisphere Sanitizer**: Computes multi-frequency tangent-space normals directly at **`4096×4096`** (no 2K blur-upscale), supports `Sculpt`, `Skin / Cloth`, `Metal / Armor`, and `Deep Relief` presets with real-time 1K slider preview → 4K auto-bake, strips false borders on flat painted stripes, and guarantees **0 illegal `B < 128` pixels**.
+- **3D + 2D UV Split-View Masking (Separate Flat Prints from Embroidery)**: Click exact UV islands or paint with a 2D soft brush in the right UV viewport while inspecting live relighting in the left 3D viewport — flatten flat cloth patterns without ever clipping adjacent belts, pouches, or metal buckles.
+- **Zero-API Web Relay for ChatGPT / Gemini Subscribers**: No image API key required. Export a `1536×1536` unlit transparent-background view + prompt, paste the generated RGBA PNG back (`Cmd/Ctrl+V`), and let Yingwen auto-align silhouettes (**`79% → 95%` IoU**) and bake 4K UV in `0.3s`.
+- **DirectX (`UE5 -Y`) & OpenGL (`Blender/Unity +Y`) Export + Local Snapshot History**: Export engine-ready PNGs, packed ORM maps, and up to 10 deduplicated local IndexedDB project snapshots.
 
 ---
 
-## 下载安装（给同事用）
+## Precision 3D + 2D UV Split-View Masking (Zero Clipping)
 
-到右侧 **Releases** 下载对应的安装包，解压即用，不需要安装 Node 或任何其他软件。
+3D brush strokes alone can accidentally pierce through to overlapping leather belts or waist pouches when trying to erase over-embossed skirt patterns. With the **3D + 2D UV Split Editor**, topological UV islands are automatically segmented with a `2px` seam dilation margin:
 
-| 电脑 | 下载 | 打开方式 |
+- Clicking **2 skirt UV islands** (`10.7%` and `10.3%` UV area) flattened flat cloth patterns (`84.5%` / `81.3%` mask diff) back to base smoothness;
+- Adjacent **waist pouch (`0.0%`)**, **vertical belt strips (`0.0%`)**, and **bronze coin buckle (`0.0%`)** kept full 4K relief untouched.
+
+![3D + 2D UV Split-View Editor in Yingwen Workbench](docs/images/18-uv-split-mask-en.png)
+
+![Blender Cycles Comparison: Full 4K Normal vs Old 3D-Only Erase vs New 3D+2D UV Split Mask](docs/images/19-cycles-uv-mask-compare.png)
+
+---
+
+## Real Production Benchmark (`Tripo P2 Raw 4K` vs `Yingwen 4K`)
+
+Measured inside **Blender Cycles (same camera, same 4096×4096 resolution)** across 7 production assets from the *Formless Nuo* dark-fantasy asset pipeline:
+
+![3-Stage Cycles Comparison on Bronze Waist Bell (Raw 4K vs Albedo vs True 4K Normal)](docs/images/17-cycles-3stage-bell-en.png)
+
+| Asset Case | SmartUV Quad Topology | Edge Sharpness (`Raw 4K → Yingwen 4K`) | Verified Alignment & Physical PBR Gains |
+|---|---|---:|---|
+| **Case 01 · Hero Body** | `27,798` verts / `21,407` quads (`70.28%`) | **`2.25×`** (`0.00940 → 0.02113`) | Warm skin hands preserved at `0.000000` error, collar inlay `408,615 px` merged, `4.61%` metalness |
+| **Case 02 · Black-Horn Nuo Mask** | `5,322` verts / `4,638` quads (`77.94%`) | **`2.12×`** (`0.00698 → 0.01480`) | Cleaned `107,311 px` surface dust; `98.623%` hand-fix region locked; Web Relay IoU `79% → 95%` |
+| **Case 07 · Nuo Mask Token** | `26,397` verts / `21,880` quads (`70.99%`) | **`1.64×`** (`0.01266 → 0.02080`) | Crisp seal script carved on back, `3.64%` copper beads, packed into shared 4K Atlas with Case 06 |
+| **Case 03 · Silver-Horn Nuo Mask** | `5,294` verts / `4,528` quads (`75.32%`) | **`1.45×`** (`0.01686 → 0.02445`) | `dx=-1~1, dy=-1~1`, `IoU 0.985–0.994`; separated `22.74%` hammered silver vs cold aged wood |
+| **Case 04 · Dark-Seal Nuo Mask** | `5,269` verts / `4,624` quads (`80.46%`) | **`1.29×`** (`0.02086 → 0.02697`) | `dx=0~2, dy=0~1`, `IoU 0.987–0.995`; eliminated gray wash & back-face bleed |
+| **Case 06 · Bronze Waist Bell** | `28,211` verts / `20,762` quads (`71.68%`) | Noise-cleaned (`dx=0, dy=0`) | `IoU 0.982–0.987`; split `59.13%` bronze vs verdigris patina & hemp rope in ORM |
+| **Case 08 · Ancient Bronze Ding** | `27,703` verts / `22,374` quads (`73.39%`) | Artifact & stretch repair | Eliminated large white ear-seam blotch & inner wall UV stretch (`IoU 0.9625–0.9930`) |
+
+> Across all **7 exported `4096×4096` normal maps**: `69.55%–97.64%` effective relief coverage, **`0` invalid `B < 128` tangent pixels** (`B_min = 137–138`).
+
+---
+
+## Built-In 4-Language Interface
+
+Switch seamlessly between **English**, **Japanese (日本語)**, **Korean (한국어)**, and **Simplified Chinese (简体中文)** at any time:
+
+![4-Language Workbench Showcase: EN / JA / KO / zh-CN](docs/images/20-multilang-showcase.png)
+
+---
+
+## Download & Install (`v1.8.0` Prebuilt Releases)
+
+Download the standalone archive for your OS from [**GitHub Releases (`v1.8.0`)**](https://github.com/13660960987a-cloud/modddif-workbench/releases/tag/v1.8.0) — bundles its own local Node runtime with **zero external dependencies**:
+
+| Platform | Package | How to Launch |
 |---|---|---|
-| Mac（M1/M2/M3/M4 芯片） | `YingwenWorkbench-mac-arm64.zip` | 解压后**右键**「YingwenWorkbench-mac-arm64」→「打开」→ 再点「打开」 |
-| Mac（Intel 芯片） | `YingwenWorkbench-mac-x64.zip` | 同上 |
-| Windows 10 / 11 | `YingwenWorkbench-win-x64.zip` | 解压后双击 `Start-Yingwen-Workbench.bat` |
+| macOS (Apple Silicon M1–M4) | `YingwenWorkbench-mac-arm64.zip` | Unzip → **Right-click** `.app` → **Open** → **Open** |
+| macOS (Intel) | `YingwenWorkbench-mac-x64.zip` | Same as above |
+| Windows 10 / 11 (x64) | `YingwenWorkbench-win-x64.zip` | Unzip → Double-click `Start-Yingwen-Workbench.bat` |
 
-> 不知道 Mac 是什么芯片：左上角苹果菜单 →「关于本机」，芯片写 Apple M 开头的选 arm64，写 Intel 的选 x64。
-
-打开后浏览器会自动弹出工作台页面。
-
-- **Mac 第一次打开**：要用「右键 → 打开」。安装包没有苹果开发者签名，直接双击会提示「无法验证开发者」，右键打开一次以后就能正常双击了。
-- **Windows**：会弹出一个黑色窗口，那是软件本体，用的时候不要关。如果出现「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。
-- **退出**：关掉浏览器标签页，软件约 3 分钟后自动退出。Windows 也可以直接关掉黑色窗口。
-
-### 第一次使用：填 API 密钥
-
-第一次打开如使用自动化 API 生图，可点右上角「接口设置」填写自己的接口地址与密钥，点「保存并连接」即可（如仅使用「免 API 网页接力」，可跳过密钥配置）。
-
-- 密钥只保存在你这台电脑上，只有你的系统账号能读，网页和其他人都看不到。
-- 之后再打开会自动连接，不用重新填。
-- 换密钥：右上角「接口设置」里填新的再保存；「清除已保存的密钥」可删除。
-
-## 怎么用
-
-左侧按 1、2 两步生成，右侧分成 **投射 / 图层 / 材质 / 工具** 四个标签，操作时会自动切到对应的标签。视口上方的提示条会告诉你下一步做什么。可以直接把模型或参考图拖进视口。
-
-1. **① 模型**：导入带 UV 的 GLB / OBJ / FBX（推荐 GLB），单个文件最大 500 MB；参考图和贴图图片也是最大 500 MB。导入后视口左上角会实时显示**三角面数、顶点数与网格数**；点击底部工具栏 **「网格」（快捷键 `W`）** 可随时叠加显示半透明拓扑线框（不会影响导出的 GLB 模型与 AI 抓拍）。多部件模型支持单独隐藏或锁定贴图不被覆盖。
-2. **② 多参考图与生成贴图**：最多可上传 **8 张参考图**，可标注用途（正面/背面/左右侧/细节/材质），点击任意缩略图即可切为主参考，并支持 **「主看此图 / 仅看此图」** 模式以及点击「放大」进灯箱对照。之后可点 **「一键生成 6 面并投射」**（API 并发模式）或点击底部的 **「免 API 接力：准备当前视角素材」**（网页会员免费接力）。
-   - 生成结果显示成一排 6 张小图。鼠标移上去可以「用 / ↻ 重做 / ◎ 查看」这一面。
-   - 某个角度没贴好：转到那个角度，用「单视角补图」只重做这一面。
-   - **局部放大细节**：面具五官、浮雕这类细节密集的区域，勾选「局部放大细节」，先把那一块放大到占满画面，再点生成。投射时边缘会自动渐隐，和周围融合。
-   - 顶部切到「**法线**」或「**自发光**」，再点一次「一键生成 6 面」，就是对应的贴图。
-3. **③ 投射**（右侧「投射」标签）：单视角补图或上传的图片会停在这里，确认对齐后点「投射并烘焙到 UV」。上传的图如果本身就是 UV 贴图，会自动识别，改成「直接替换」。
-4. **④ 材质**（右侧「材质」标签）：
-   - 「分材质」：按颜色自动分成几种材质（如银、铜、金、灰铁）。每种可以选预设或调金属、粗糙；鼠标悬停时，模型上会高亮对应区域。
-   - 「烘焙 AO」：4K 环境光遮蔽，只写进 ORM，不会压暗颜色贴图。
-   - 「软化边」：合并接缝硬边（已是软边时不改动）。
-   - 「导入高清原贴图（可选）」：模型重新展过 UV、贴图被降到 2K 时（例如 Tripo 智能展 UV），导入展 UV 之前的原始模型，可以找回 4K 颜色、法线和金属粗糙度。
-5. **工具**（右侧「工具」标签）：切面（被挡住、贴不到的地方，切掉一半模型再生成；人形模型会出现「一键补腿内侧」）和视口显示设置。
-6. **导出**：点右上角「导出贴图」。
-
-### 粗糙度 / 金属度画笔
-
-顶部点「粗糙度」或「金属度」（快捷键 4 / 5），模型变成黑白显示：粗糙度视图里白色 = 粗糙、黑色 = 光滑；金属度视图里白色 = 金属。左上角会出现画笔面板，直接在模型上刷：
-
-- **数值**：拖滑块，或点预设（镜面、抛光、光滑、半哑、哑光、粗糙；金属度有非金属、氧化、旧金属、金属）。
-- **大小 / 软硬 / 流量**：和常见画图软件一样。
-- **杂乱度**：让笔刷的覆盖不规则，像真实的磨损、斑驳。
-- **数值抖动**：同一笔里的数值随机起伏，不会是一整块死板的颜色。
-- **画笔 / 橡皮、撤销一笔、清除这一项的笔刷**。
-- 按住 **空格** 拖动可以旋转视角；`[` `]` 调大小，`X` 切换画笔 / 橡皮。
-
-笔刷沿着模型表面走，会自动避开被挡住的地方和背面。导出时选「粗糙度 PNG / 金属度 PNG」得到两张单独的黑白贴图，ORM 和 Unity 贴图里也包含刷过的结果。
-
-### 按模型形状加明暗
-
-在「材质」标签点「按模型形状加明暗」。按模型本身的凹凸给颜色贴图加明暗：凹进去的地方压暗，凸起的棱提亮，像真实金属的磨损。位置完全跟着模型走，对雕像、面具、浮雕这类凹凸丰富的模型效果最明显。下面两个滑块可以调「凹处压暗」和「凸棱提亮」的强弱，取消勾选「显示明暗」可以对比。
-
-### UV 细化（AI 补细节）
-
-在「材质」标签点「UV 细化」。把整张 UV 贴图和参考图交给 AI 补细节，只把细小纹理叠加上去，大块颜色和位置保持不变；大片平面（比如底座平地）自动跳过，不会被乱画。顶部切到「法线」时细化的是法线。结果是一个单独的图层，可以调不透明度或关掉。
-
-### 只投射一部分（画笔）
-
-生成或上传一张图后，在右侧「投射」标签勾选「只投射一部分」，然后在视口里用画笔涂上要投射的地方，没涂的地方（红色）保持原样。可以切换画笔 / 橡皮，调大小和软硬，也有全选、清空、反选、撤销一笔。快捷键：`[` `]` 调画笔大小，`X` 切换画笔 / 橡皮。
-
-### 自发光贴图
-
-顶部切到「自发光」后点「一键生成 6 面」。AI 只画参考图里会发光的地方（眼睛、宝石、符文、熔岩等），其他地方都是黑色。如果某一面被 AI 画成了普通颜色，会自动跳过，可以点 ↻ 重试。右侧「投射」标签里可以调发光强度。
-
-### 视口灯光
-
-视口底部可以切换「光照 / 纯颜色」。「纯颜色」会去掉所有灯光，只看颜色贴图本身；「灯光方向」可以转动主光，侧光下能看清法线细节。
-
-### 快捷键
-
-| 键 | 作用 |
-|---|---|
-| G | 一键生成 6 面 |
-| P | 投射到 UV |
-| 1 / 2 / 3 | 切换 颜色 / 法线 / 自发光 |
-| 4 / 5 | 粗糙度 / 金属度画笔 |
-| B | 对比原图与当前成果 |
-| W | 叠加显示 / 隐藏模型拓扑网格 |
-| U | 光照 / 纯颜色 |
-| F | 重置视角 |
-| E | 导出 |
-| ⌘Z | 撤销 |
-| ? | 显示快捷键 |
-
-### 本地自动暂存与多历史版本快照
-
-点击顶部 **「历史存档」** 可查看与切换最近保存的项目与版本快照（本地 IndexedDB 存储，支持最多 10 条历史存档、重命名、手动「存为新快照」与同模型共用资源的增量引用回收）。
-
-![本地历史存档与版本快照](docs/images/14-history-archive.png)
-
-### 导出给引擎
-
-| 文件 | 用于 | 说明 |
-|---|---|---|
-| BaseColor PNG | 全部 | sRGB |
-| Normal PNG | 全部 | OpenGL 格式。UE5 导入时勾选 **Flip Green Channel** |
-| ORM PNG | UE5 | R=AO，G=粗糙度，B=金属度；导入时关闭 sRGB |
-| Unity URP 贴图 | Unity | MetallicSmoothness 拖到 Metallic Map（Source 选 Metallic Alpha）；AO 拖到 Occlusion Map |
-| Emissive PNG | 全部 | 黑色 = 不发光。UE5 接 Emissive Color；Unity 勾选 Emission 后放进 Emission Map |
-| GLB 模型 | 全部 | 带上面所有贴图 |
-
-默认导出 4096×4096，可在右上角切换到 8K（8K 是更精细的烘焙，不会比 4K 原图多出细节）。
-
-## 注意事项
-
-- 模型需要先有 UV。重叠或镜像的 UV 无法分开上色（两边会一样）。
-- AI 生成的图偶尔会带少量光影或细节偏差，生成后转一圈检查一遍，再决定要不要补图。
-- 工作区改动会自动暂存到本地浏览器 IndexedDB（可在顶部「历史存档」随时回档或存为新快照），不过跨设备或最终交付仍请点击右上角导出 GLB 与贴图。
-- 生成会消耗你自己 API 账号的额度，Seedream 5 一张约 0.03 美元。
-
-## 实测的 AI 模型
-
-2026-11 在 OpenAI 兼容图像接口上实测（同视角、同参考图）：
-
-| 模型 | 实际尺寸 | 轮廓贴合 | 单张耗时 |
-|---|---|---|---|
-| Seedream 5（默认，推荐） | 真 4096 | 好 | 45–67 秒 |
-| Seedream 5 Lite | 真 4096 | 好 | 约 45 秒 |
-| Gemini 3 Pro | 1024 | 较好 | 约 30 秒 |
-| GPT Image 2.5 | 最高 2048 | 会改轮廓 | 25–41 秒 |
-
-上述实测组合未获得原生 8K，不能据此推断所有供应商和模型。
+- **Language URL override**: Launch with `http://127.0.0.1:PORT/?lang=en` (or pick your language in the top bar; persisted in `localStorage`).
+- **Auto-shutdown & local privacy**: The server quits ~3 minutes after closing the browser tab. Optional API keys live strictly on your machine (`~/Library/Application Support/YingwenWorkbench/api.env` on macOS, `%APPDATA%\YingwenWorkbench\api.env` on Windows) and are never exposed to web origins.
 
 ---
 
-## AI 自动化与交接
+## Quick Start (4 Steps)
 
-如果要让另一个具备本地浏览器操作能力的 AI 接手，先打开工作台，再让它读取：
+1. **Import Model & Inspect Topology**: Drag & drop any UV-mapped `GLB / OBJ / FBX` (up to `500 MB`). Check live triangle/vertex counts, press `W` to toggle wireframe overlay, and rotate + click **Set as Front**.
+2. **Generate 4K Albedo (Zero-API or API)**:
+   - *Zero-API Web Relay*: Upload up to 8 reference images (star `#1 Primary Ref`), click **Zero-API Relay**, copy Image 1 (`1536×1536` unlit transparent view) + prompt to ChatGPT/Gemini web, then `Cmd/Ctrl+V` the transparent PNG back for `IoU` auto-alignment & 4K bake.
+   - *API Mode*: Click **Generate 6 Views** or single-view touch-up / **Closeup Crop** using any OpenAI-compatible image endpoint.
+3. **Synthesize True 4K Sharp Normals & Mask Locally**: Switch top channel to **Normal**, run color-aligned synthesis (`Sculpt / Cloth / Metal / Relief`), tune sliders live, then open **3D + 2D UV Split Editor** to click flat fabric UV islands and keep embroidery/metal razor-sharp.
+4. **Material Zones, AO & Engine Export**: Auto-cluster material zones, bake 4K ray-traced AO into ORM, optionally paint roughness/metalness with 3D brushes, and click **Export Maps** (`DirectX` or `OpenGL` Normal, `ORM`, `Unity URP`, `Emissive`, `GLB`).
 
-```text
-GET http://127.0.0.1:5173/api/automation/guide
-```
+> Read the complete step-by-step illustrated guide in [**docs/TUTORIAL_EN.md**](docs/TUTORIAL_EN.md).
 
-也可以先阅读仓库内的 [AI 接手协议](docs/AI_HANDOFF.md)。AI 必须先调用 `capabilities()` 再调用 `status()`，不能依赖之前聊天记录，也不能使用仅开发版的 `window.__workbench`。
+---
 
-页面内入口：
+## Engine Export Reference & Shortcuts
 
-```js
-const api = window.__workbenchAuto;
-const capabilities = await api.capabilities();
-const status = await api.status();
-const evidence = await api['capture-evidence']();
-```
+| Export Output | Engine / Use Case | Channel Convention | Key | Action |
+|---|---|---|---|---|
+| `BaseColor PNG` | All engines | sRGB Color | `G` / `P` | Generate 6 Views / Project to UV |
+| `Normal PNG (OpenGL)` | Blender / Unity / Godot | `+X, +Y, +Z` | `1` / `2` / `3` | Color / Normal / Emissive |
+| `Normal PNG (DirectX)` | **Unreal Engine 5** | **`+X, -Y, +Z` (G-flipped)** | `4` / `5` | Roughness / Metalness 3D Brush |
+| `ORM PNG` | Unreal Engine 5 | `R=AO, G=Rough, B=Metal` (Linear) | `W` / `B` / `U` | Wireframe / Compare / Unlit |
+| `Unity URP PNG` | Unity URP Lit | MetallicSmoothness + AO | `[` `]` / `X` | Brush Size / Brush vs Eraser |
+| `GLB` | Interchange | Embedded 4K maps + NormalScale | `⌘Z` / `F` / `E` | Undo / Reset Camera / Export |
 
-`capabilities()` 会说明当前真实支持的方法、付费操作和未实现能力；`status()` 会报告是否已有任务运行。生成、UV 细化、AO、分区和导出会互斥，上一项未完成时不能并发调用。`capture-evidence()` 只提供当前视口截图，不会自动判断是否为正脸，AI 必须实际看图确认。
+---
 
-当前支持 AI 调用的主要功能：六面贴图生成、自动抠图/去光照、法线细节处理、AO、形状明暗、材质分区、UV 细化、验收规则和导出。Tripo P2 目前只有决策文档和未接入网站的本地模块；批量模型清单与文件替换有独立界面，但尚无自动制作执行队列。
-
-美术验收不能只看全景：必须有整体、真正正脸、脸部特写、左右侧面、纯颜色和材质灯光证据。目标为 9/10，但缺少特写、明显错位、重影或接缝时不能通过。详见 [AI 接手协议](docs/AI_HANDOFF.md) 和 [Tripo P2 决策规范](docs/TRIPO_AI_POLICY.md)。
-
-### 批量任务与安全替换
-
-顶部「批量任务」可以建立多模型处理清单，也可以在人工验收后，将外部 PNG/JPG 逐对写回指定项目目录。写回前会备份、校验 SHA-256，原图发生变化会停止，Unity `.meta` 不会被修改；支持从备份撤回。当前不支持直接覆盖 GLB 内嵌贴图，也不会自动猜测贴图对应关系。批量清单本身只是规划工具，不代表已经自动生成全部模型。
-
-![批量任务](docs/images/09-batch-tasks.png)
-
-### Tripo P2.0
-
-P2 的本地调用规范见 [docs/TRIPO_AI_POLICY.md](docs/TRIPO_AI_POLICY.md)。密钥只由本地后端读取，不能放进前端或提交仓库。三角面上限 50,000，四边面上限 25,000；智能 UV 要求实际等价三角面不超过 80,000。分部件参数未完成 P2 当前接口验证前，不会盲目发送 `generate_parts`。
-
-## 开发者
+## Developer Setup & Automation Bridge
 
 ```sh
 npm install
-npm run dev        # http://127.0.0.1:5173 ，接口服务在 8787
-npm test           # 接口和提示词测试
-npm run build
-node scripts/package.mjs   # 打包 Mac arm64 / Mac x64 / Windows x64 安装包到 packages/
+npm run dev                # Starts frontend (127.0.0.1:5173) + local proxy (:8787)
+npm test                   # Runs all 71 unit tests (no API quota spent)
+npm run build              # Builds production bundle to dist/
+node scripts/package.mjs   # Builds Mac arm64 / Mac x64 / Windows x64 archives to packages/
 ```
 
-开发时也可以把 `LUMINA_BASE_URL` 和 `LUMINA_API_KEY` 写进 `~/Downloads/.env`（或用 `WORKBENCH_ENV_FILE` 指定）；`.env` 与系统密钥文件均不会被 Git 跟踪或打入发布包。在软件里保存的密钥优先，位置：
-
-- Mac：`~/Library/Application Support/YingwenWorkbench/api.env`
-- Windows：`%APPDATA%\YingwenWorkbench\api.env`
-
-浏览器内的检查页：`/tests/texture-check.html`（投射、遮挡、法线转换），`/tests/pbr-check.html`（抠图、去光照、贴图转烘焙、AO）。
-
-## AI 自动化接口
-
-映纹工坊可以被其他 AI 或脚本程序化地驱动，不需要人手动点界面。
-
-### 发现
-
-```
-GET http://127.0.0.1:5173/api/automation
-```
-
-返回所有可用的方法和说明。
-
-### 页面内调用（浏览器控制台、Playwright、Puppeteer）
-
-页面加载后 `window.__workbenchAuto` 上有以下异步方法：
-
-| 方法 | 参数 | 说明 |
-|---|---|---|
-| `capabilities()` | 无 | 返回版本、真实可用方法、付费操作、未实现能力和必须人工检查的项目 |
-| `capture-evidence()` | 无 | 截取当前视口；默认未确认视角 |
-| `review-template(opts)` | `{revision}` | 创建验收模板，不调用 AI |
-| `review-evaluate(opts)` | `{revision, evidence, review}` | 按证据和硬门槛计算辅助验收 |
-| `status()` | 无 | 当前状态、任务 ID、下一步提示 |
-| `generate-six(opts)` | `{channel, faces, size}` | 一键六面生成并投射，默认颜色 4096 |
-| `shade(opts)` | `{size}` | 按模型形状加明暗 |
-| `ao(opts)` | `{size, samples}` | 烘焙 AO |
-| `zones(opts)` | `{count}` | 按颜色分材质 |
-| `uv-refine(opts)` | `{channel, size}` | UV 细化 |
-
-示例（Playwright）：
-
-```js
-await page.evaluate(async () => {
-  const api = window.__workbenchAuto;
-  await api['generate-six']({ channel: 'color', size: 4096 });
-  await api.shade({ size: 4096 });
-  await api.ao({});
-  await api.zones({ count: 6 });
-});
-```
-
-### postMessage（同源窗口消息）
-
-自动化消息只接受当前同源窗口，不支持任意跨域 iframe 控制：
-
-```js
-window.postMessage({ workbench: { id: '1', method: 'status', params: {} } }, window.location.origin);
-```
-
-### HTTP 接口
-
-接口限本机访问，并有 Host / Origin 检查；本地密钥调用和配置修改必须来自允许的工作台来源。没有 HTTP 自动化控制队列。`/api/generate` 是图片生成的核心；`/api/config` 管理密钥。详见 `GET /api/automation`。
+- Automation API (`window.__workbenchAuto` and `GET /api/automation/guide`): see [docs/AI_HANDOFF.md](docs/AI_HANDOFF.md), [docs/TRIPO_AI_POLICY.md](docs/TRIPO_AI_POLICY.md), and [README_API.md](README_API.md).
+- For social announcements & visual assets ready to post on X (Twitter), see [docs/SOCIAL_LAUNCH_X.md](docs/SOCIAL_LAUNCH_X.md).

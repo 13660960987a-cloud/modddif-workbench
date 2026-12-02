@@ -93,8 +93,8 @@ for (const target of TARGETS) {
   <key>CFBundleName</key><string>映纹工坊</string>
   <key>CFBundleDisplayName</key><string>映纹工坊</string>
   <key>CFBundleIdentifier</key><string>com.modddif.workbench</string>
-  <key>CFBundleShortVersionString</key><string>1.7.0</string>
-  <key>CFBundleVersion</key><string>1.7.0</string>
+  <key>CFBundleShortVersionString</key><string>1.8.0</string>
+  <key>CFBundleVersion</key><string>1.8.0</string>
   <key>CFBundleExecutable</key><string>映纹工坊</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>

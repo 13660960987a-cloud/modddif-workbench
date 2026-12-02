@@ -60,6 +60,7 @@ uniform float angle;
 uniform float opacity;
 uniform bool normalMode;
 uniform bool normalFlipY;
+uniform bool uvDown;
 uniform bool viewSpaceNormal;
 uniform mat3 cameraRotation;
 uniform float fadeStart;
@@ -112,6 +113,7 @@ void main() {
     T = normalize(T - N * dot(T, N));
     float uvSign = dot(cross(N, T), B) < 0.0 ? -1.0 : 1.0;
     B = normalize(cross(N, T)) * uvSign;
+    if (uvDown) B = -B;
     if(length(vTangent.xyz)>0.1){T=normalize(vTangent.xyz-N*dot(vTangent.xyz,N)); B=normalize(cross(N,T))*vTangent.w;}
     vec3 incoming = color.rgb * 2.0 - 1.0;
     incoming.xy = (color.rg * 255.0 - 128.0) / 127.0;
@@ -239,7 +241,7 @@ export function finishAccumulator(acc, { normal = false, full = 0.5 } = {}) {
  * scale=1 fits the source image within the viewport. offsetX/Y are viewport fractions.
  * Model UVs must already exist and be non-overlapping for independent surface painting.
  */
-export async function bakeProjection({ renderer, meshes, camera, image, size = 4096, opacity = 1, scale = 1, offsetX = 0, offsetY = 0, rotation = 0, channel = 'color', flipY = false, normalSpace = 'tangent', viewportAspect, fade = [0.08, 0.24], raw = false, edgeFeather = 0, clipPlane = null, onProgress = () => {} }) {
+export async function bakeProjection({ renderer, meshes, camera, image, size = 4096, opacity = 1, scale = 1, offsetX = 0, offsetY = 0, rotation = 0, channel = 'color', flipY = false, uvDown = false, normalSpace = 'tangent', viewportAspect, fade = [0.08, 0.24], raw = false, edgeFeather = 0, clipPlane = null, onProgress = () => {} }) {
   if (!meshes?.length) throw new Error('请先导入带 UV 的模型。');
   checkBakeSize(renderer, size);
   const geometryPairs = meshes.filter(m => m.isMesh).map(mesh => ({ mesh, geometry: worldGeometry(mesh) }));
@@ -269,7 +271,7 @@ export async function bakeProjection({ renderer, meshes, camera, image, size = 4
       projectMatrix: { value: matrix }, depthMap: { value: depthTarget.depthTexture }, picture: { value: texture },
       eye: { value: camera.getWorldPosition(new THREE.Vector3()) }, viewDirection: { value: camera.getWorldDirection(new THREE.Vector3()) },
       orthographic: { value: !!camera.isOrthographicCamera }, fit: { value: fit }, viewportAspect: { value: aspect }, offset: { value: new THREE.Vector2(offsetX, offsetY) },
-      scale: { value: scale }, angle: { value: rotation * Math.PI / 180 }, opacity: { value: opacity }, normalMode: { value: channel === 'normal' }, normalFlipY: { value: flipY }, viewSpaceNormal: { value: normalSpace === 'view' }, cameraRotation: { value: new THREE.Matrix3().setFromMatrix4(camera.matrixWorld) },
+      scale: { value: scale }, angle: { value: rotation * Math.PI / 180 }, opacity: { value: opacity }, normalMode: { value: channel === 'normal' }, normalFlipY: { value: flipY }, uvDown: { value: !!uvDown }, viewSpaceNormal: { value: normalSpace === 'view' }, cameraRotation: { value: new THREE.Matrix3().setFromMatrix4(camera.matrixWorld) },
       fadeStart: { value: fade[0] }, fadeEnd: { value: fade[1] }, edgeFeather: { value: edgeFeather },
       clipOn: { value: !!clipPlane }, clipPlane: { value: clipPlane ? new THREE.Vector4(clipPlane.normal.x, clipPlane.normal.y, clipPlane.normal.z, clipPlane.constant) : new THREE.Vector4() }
     }, vertexShader, fragmentShader, side: THREE.DoubleSide, depthTest: false, depthWrite: false,

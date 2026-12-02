@@ -26,6 +26,7 @@ export function buildWorkbenchHTML() {
     </nav>
     <div class="top-actions">
       <label class="resolution" title="导出贴图的分辨率">贴图<select id="resolutionSelect" aria-label="贴图分辨率"><option value="8192">8K</option><option value="4096" selected>4K</option><option value="2048">2K</option><option value="1024">1K</option></select></label>
+      <label class="lang-switch" title="界面语言 / Language" data-no-i18n="1">${I('globe', 14)}<select id="langSelect" aria-label="Language" data-no-i18n="1"><option value="zh-CN">简体中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label>
       <button type="button" class="top-text-button history-btn" id="historyBtn" title="查看并切换最近保存的历史项目与版本快照">${I('history', 15)}<span>历史存档</span><span class="history-count" id="historyCount" hidden>0</span></button>
       <button class="top-text-button" id="apiSettings">${I('settings', 15)}接口设置</button>
       <button class="top-export" id="exportBtn">${I('download', 15)}导出贴图</button>
@@ -34,18 +35,82 @@ export function buildWorkbenchHTML() {
 
   <div class="workspace">
     <aside class="left-panel">
-      <section class="panel-section">
-        <div class="section-head"><span class="section-title">模型</span><span class="step-no">1</span></div>
-        <label class="import-model" for="modelInput">${I('cube', 20)}<span><strong id="modelLabel">导入你的模型</strong><small>GLB / OBJ / FBX · 需带 UV</small></span><input id="modelInput" type="file" accept=".glb,.obj,.fbx" hidden></label>
+      <section class="panel-section generate-section">
+        <div class="section-head"><span class="section-title">生成贴图</span><span class="api-hint-inline" id="apiStatus" title="未配置密钥 · 可点右上角「接口设置」，或直接使用免 API 接力">未配置密钥</span></div>
+        <button class="generate-btn" id="generateBtn"><span class="spark">✦</span><span id="generateLabel">生成当前视角贴图</span></button>
+        <button class="secondary-button" id="cancelGenerate" hidden>取消生成</button>
+        <div class="gen-action-pair">
+          <button type="button" class="secondary-button relay-trigger-btn" id="webRelayBtn" title="无需 API 密钥：锁定视角，一键复制无光基准图、主参考与提示词，去 ChatGPT / Gemini 网页端生图后粘贴回来自动抠底投射">${I('copy', 13)}<span id="webRelayLabel">免 API 接力</span></button>
+          <button class="generate-btn secondary-generate" id="sixBtn" title="调用 API 并发生成 6 个视角并自动合并投射"><span class="spark">✦</span><span id="sixLabel">一键生成 6 面</span></button>
+        </div>
+        <button class="secondary-button" id="sixCancel" hidden>取消六面生成</button>
+        <div class="face-grid" id="faceGrid"></div>
+        <button class="secondary-button" id="sixMerge" hidden>按勾选重新合并投射</button>
+        <div class="single-opts-row">
+          <label class="checkbox-row closeup-row" title="先把要加细节的地方放大到占满画面，仅重绘可见区域并自动边缘渐隐融合"><input type="checkbox" id="closeupToggle">局部放大</label>
+          <div class="segmented compact-seg"><button data-generation="edits" class="active">参考图</button><button data-generation="generations">纯文字</button></div>
+        </div>
+        <p class="muted-note closeup-note" id="closeupNote" hidden>画面里只截这一块去生成，投射时边缘自动渐隐，和周围已贴好的部分融合。</p>
+        <p id="generationHint" class="muted-note" hidden></p>
+        <div class="model-row-inline">
+          <label class="field-label" for="modelSelect">模型</label>
+          <div class="model-choice">
+            <select id="modelSelect"><option value="gpt-image-2">GPT Image 2 · 推荐</option><option value="__custom">手动输入模型名称…</option></select>
+            <button id="refreshModels" title="刷新接口模型列表">↻</button>
+          </div>
+        </div>
+        <input class="compact-input" id="customModel" placeholder="输入服务商提供的完整模型名称" hidden>
+        <p class="muted-note compact-note" id="modelFacts" title="请求尺寸只是发给接口的参数，实际尺寸以返回图片为准。">请求尺寸只是参数，实际尺寸以返回为准</p>
+        <details class="gen-settings"><summary>选择 6 面视角（默认全部）</summary><div class="face-picks" id="facePicks"></div></details>
+        <details class="gen-settings">
+          <summary>生成设置（提示词 / 尺寸 / 抠图）</summary>
+          <details class="advanced-prompt">
+            <summary>补充要求（可选，无需填写）</summary>
+            <div class="prompt-wrap">
+              <textarea id="promptInput" rows="4" placeholder="例如：深红色丝绸，精细的金色刺绣图案，柔和均匀的照明，保留原有服装结构"></textarea>
+              <button id="clearPrompt" class="prompt-clear" title="清空提示词">×</button>
+            </div>
+          </details>
+          <div class="field-row"><label class="field-label" for="apiSize">请求尺寸</label><input id="apiSize" class="compact-input" value="1024x1024" placeholder="1024x1024 / auto"></div>
+          <div class="matte-row"><label class="checkbox-row"><input type="checkbox" id="delightToggle" checked>去掉图里的高光和阴影（只留固有色）</label><label class="matte-strength">强度<input id="delightStrength" type="range" min="0" max="100" value="60" aria-label="去光照强度"></label></div>
+          <div class="matte-row"><label class="checkbox-row"><input type="checkbox" id="matteToggle" checked>自动抠掉灰色背景（透明底投射）</label><label class="matte-strength">强度<input id="matteTolerance" type="range" min="6" max="60" value="22" aria-label="抠图强度"><output id="matteToleranceValue">22</output></label></div>
+        </details>
+      </section>
+
+      <section class="panel-section ref-section">
+        <div class="ref-head">
+          <label class="field-label ref-label">参考图片 <span class="count" id="refCount">0/8</span></label>
+          <div class="ref-head-actions">
+            <button type="button" class="quiet-text" id="refAddBtn" hidden>+ 添加</button>
+            <button type="button" class="quiet-text" id="refClearBtn" hidden>清空</button>
+          </div>
+        </div>
+        <button type="button" class="ref-drop" id="refDrop">${I('upload', 14)}<span>上传参考图片（可多选，最多 8 张）</span></button>
+        <input id="refInput" type="file" accept="image/*" multiple hidden>
+        <div class="ref-grid" id="refPreview" hidden></div>
+        <div class="ref-active-bar" id="refActiveBar" hidden>
+          <div class="ref-active-top">
+            <span class="ref-active-now"><span class="ref-active-dot"></span><strong id="refActiveLabel">#1 通用</strong></span>
+            <div class="ref-mode-seg" id="refModeSeg" role="group" aria-label="参考图生效模式">
+              <button type="button" class="active" id="refModeAll" title="以选中的参考图为主，同时综合其余参考图保持细节一致">主看此图</button>
+              <button type="button" id="refModeOnly" title="仅发送当前选中的这一张参考图给 AI 生成">仅看此图</button>
+            </div>
+          </div>
+          <div class="ref-active-hint" id="refActiveHint">点选缩略图切换主参考</div>
+        </div>
+      </section>
+
+      <section class="panel-section model-section">
+        <div class="section-head"><span class="section-title">模型与朝向</span><span class="count">GLB / OBJ / FBX</span></div>
+        <label class="import-model" for="modelInput">${I('cube', 18)}<span><strong id="modelLabel">导入你的模型</strong><small>需带 UV · 支持拖入</small></span><input id="modelInput" type="file" accept=".glb,.obj,.fbx" hidden></label>
         <div class="orient-box" id="orientBox" hidden>
-          <span class="orient-label">朝向校准</span>
+          <input id="appendModelInput" type="file" accept=".glb,.obj,.fbx" hidden>
           <div class="orient-actions">
             <button class="secondary-button" id="rotLeftBtn" title="逆时针旋转 90°">↶ -90°</button>
             <button class="secondary-button" id="rotRightBtn" title="顺时针旋转 90°">↷ +90°</button>
             <button class="secondary-button" id="setFrontBtn" title="把当前镜头的朝向设为模型正面">设为正面</button>
+            <button class="secondary-button" id="appendModelBtn" title="追加独立部件（如头部、肩甲、武器）进来进行比例拼装与分件 4K 上色">+ 拼装</button>
           </div>
-          <input id="appendModelInput" type="file" accept=".glb,.obj,.fbx" hidden>
-          <button class="secondary-button" id="appendModelBtn" title="追加独立部件（如头部、肩甲、武器）进来进行比例拼装与分件 4K 上色">${I('plus', 14)}追加部件模型（拼装）</button>
         </div>
         <div class="assembly-box" id="assemblyBox" hidden>
           <div class="parts-head"><span>拼装比例与对齐</span><button class="quiet-text" id="assemblyRemove">移除</button></div>
@@ -81,67 +146,10 @@ export function buildWorkbenchHTML() {
           <p class="muted-note">隐藏挡在前面的部件，给里面的部件上色，完成后再显示。生成时只截取、只投射显示中的部件。</p>
         </div>
       </section>
-
-      <section class="panel-section generate-section">
-        <div class="section-head"><span class="section-title">生成贴图</span><span class="step-no">2</span></div>
-        <div class="ref-head">
-          <label class="field-label ref-label">参考图片 <span class="count" id="refCount">0/8</span></label>
-          <div class="ref-head-actions">
-            <button type="button" class="quiet-text" id="refAddBtn" hidden>+ 添加</button>
-            <button type="button" class="quiet-text" id="refClearBtn" hidden>清空</button>
-          </div>
-        </div>
-        <button type="button" class="ref-drop" id="refDrop">${I('upload', 16)}<span>上传参考图片（可多选，最多 8 张）</span></button>
-        <input id="refInput" type="file" accept="image/*" multiple hidden>
-        <div class="ref-grid" id="refPreview" hidden></div>
-        <div class="ref-active-bar" id="refActiveBar" hidden>
-          <div class="ref-active-top">
-            <span class="ref-active-now"><span class="ref-active-dot"></span>当前查看：<strong id="refActiveLabel">#1 通用</strong></span>
-            <div class="ref-mode-seg" id="refModeSeg" role="group" aria-label="参考图生效模式">
-              <button type="button" class="active" id="refModeAll" title="以选中的参考图为主，同时综合其余参考图保持细节一致">主看此图</button>
-              <button type="button" id="refModeOnly" title="仅发送当前选中的这一张参考图给 AI 生成">仅看此图</button>
-            </div>
-          </div>
-          <div class="ref-active-hint" id="refActiveHint">点选缩略图切换当前主参考图</div>
-        </div>
-        <label class="field-label" for="modelSelect">AI 图片模型</label>
-        <div class="model-choice">
-          <select id="modelSelect"><option value="gpt-image-2">GPT Image 2 · 推荐</option><option value="__custom">手动输入模型名称…</option></select>
-          <button id="refreshModels" title="刷新接口模型列表">↻</button>
-        </div>
-        <input class="compact-input" id="customModel" placeholder="输入服务商提供的完整模型名称" hidden>
-        <p class="muted-note" id="modelFacts">请求尺寸只是发给接口的参数，实际尺寸以返回图片为准。</p>
-        <button class="generate-btn" id="sixBtn"><span class="spark">✦</span><span id="sixLabel">一键生成 6 面并投射</span></button>
-        <button class="secondary-button" id="sixCancel" hidden>取消六面生成</button>
-        <div class="face-grid" id="faceGrid"></div>
-        <button class="secondary-button" id="sixMerge" hidden>按勾选重新合并投射</button>
-        <details class="gen-settings"><summary>选择视角（默认全部 6 面）</summary><div class="face-picks" id="facePicks"></div></details>
-        <div class="sub-head">单视角补图 <small>转到要补的角度再生成</small></div>
-        <label class="checkbox-row closeup-row" title="先把要加细节的地方放大到占满画面"><input type="checkbox" id="closeupToggle">局部放大细节</label>
-        <p class="muted-note closeup-note" id="closeupNote" hidden>画面里只截这一块去生成，投射时边缘自动渐隐，和周围已贴好的部分融合。放得越大，细节越清楚。</p>
-        <div class="segmented"><button data-generation="edits" class="active">参考图 → 当前视角</button><button data-generation="generations">纯文字生成</button></div>
-        <p id="generationHint" class="muted-note" hidden></p>
-        <button class="generate-btn secondary-generate" id="generateBtn"><span class="spark">✦</span><span id="generateLabel">生成当前视角贴图</span></button>
-        <button class="secondary-button" id="cancelGenerate" hidden>取消生成</button>
-        <button type="button" class="secondary-button relay-trigger-btn" id="webRelayBtn" title="无需 API 密钥：锁定视角，一键复制无光基准图、主参考与提示词，去 ChatGPT / Gemini 网页端生图后粘贴回来自动抠底投射">${I('copy', 14)}<span id="webRelayLabel">免 API 接力：准备当前视角素材</span></button>
-        <details class="gen-settings">
-          <summary>生成设置（补充要求、尺寸、抠图）</summary>
-          <details class="advanced-prompt">
-            <summary>补充要求（可选，无需填写）</summary>
-            <div class="prompt-wrap">
-              <textarea id="promptInput" rows="5" placeholder="例如：深红色丝绸，精细的金色刺绣图案，柔和均匀的照明，保留原有服装结构"></textarea>
-              <button id="clearPrompt" class="prompt-clear" title="清空提示词">×</button>
-            </div>
-          </details>
-          <div class="field-row"><label class="field-label" for="apiSize">请求尺寸</label><input id="apiSize" class="compact-input" value="1024x1024" placeholder="1024x1024 / auto"></div>
-          <div class="matte-row"><label class="checkbox-row"><input type="checkbox" id="delightToggle" checked>去掉图里的高光和阴影（只留固有色）</label><label class="matte-strength">强度<input id="delightStrength" type="range" min="0" max="100" value="60" aria-label="去光照强度"></label></div>
-          <div class="matte-row"><label class="checkbox-row"><input type="checkbox" id="matteToggle" checked>自动抠掉灰色背景（透明底投射）</label><label class="matte-strength">强度<input id="matteTolerance" type="range" min="6" max="60" value="22" aria-label="抠图强度"><output id="matteToleranceValue">22</output></label></div>
-        </details>
-        <div class="api-hint" id="apiStatus">未配置密钥 · 仅在当前会话使用</div>
-      </section>
     </aside>
 
     <main class="viewport-wrap">
+      <div class="viewport-stage" id="viewportStage">
       <div class="viewport" id="viewport">
         <div class="orm-panel" id="ormPanel" hidden>
           <div class="orm-row"><b id="ormTitle">粗糙度画笔</b><div class="seg-mini"><button id="ormPaint" class="active">画笔</button><button id="ormErase" title="擦掉画过的地方，恢复原来的值">橡皮</button></div></div>
@@ -154,6 +162,45 @@ export function buildWorkbenchHTML() {
           <label class="orm-slider" title="同一笔里的数值随机起伏">数值抖动<input id="ormJitter" type="range" min="0" max="50" value="15"><output id="ormJitterOut">0.15</output></label>
           <div class="orm-row"><button class="quiet-text" id="ormUndo">撤销一笔</button><button class="quiet-text" id="ormClear">清除这一项的笔刷</button></div>
           <p class="orm-tip">按住<kbd>空格</kbd>拖动旋转视角；<kbd>[</kbd><kbd>]</kbd> 调大小；<kbd>X</kbd> 画笔 / 橡皮</p>
+        </div>
+        <div class="orm-panel normal-brush-panel" id="normalBrushPanel" hidden>
+          <div class="orm-row">
+            <b>法线雕刻 · 印章</b>
+            <div class="seg-mini"><button type="button" id="nbRaise" class="active" title="向外凸起浮雕">凸起</button><button type="button" id="nbCarve" title="向内雕刻凹槽">凹刻</button></div>
+            <button type="button" id="nbClose" class="quiet" title="退出雕刻笔刷">${I('close', 14)}</button>
+          </div>
+          <div class="nb-presets" id="nbPresets"></div>
+          <div class="nb-alpha-row">
+            <input id="nbAlphaInput" type="file" accept="image/*" hidden>
+            <button type="button" class="secondary-button nb-alpha-btn" id="nbAlphaBtn" title="上传自定义黑白 Alpha PNG 印章图案">${I('upload', 12)}上传自定义 Alpha 印章</button>
+          </div>
+          <label class="orm-slider">强度<input id="nbStrength" type="range" min="0.3" max="6" step="0.1" value="2.2"><output id="nbStrengthOut">2.2</output></label>
+          <label class="orm-slider">大小<input id="nbSize" type="range" min="12" max="480" value="84"><output id="nbSizeOut">84</output></label>
+          <label class="orm-slider">软硬<input id="nbHard" type="range" min="5" max="95" value="45"><output id="nbHardOut">45%</output></label>
+          <label class="orm-slider">旋转<input id="nbAngle" type="range" min="-180" max="180" value="0"><output id="nbAngleOut">0°</output></label>
+          <div class="orm-row"><button type="button" class="quiet-text" id="nbUndo">撤销一笔</button><button type="button" class="quiet-text" id="nbClear">清除雕刻笔触</button></div>
+          <p class="orm-tip">仅改法线不改颜色；按住<kbd>空格</kbd>旋转；<kbd>[</kbd><kbd>]</kbd> 调大小；<kbd>X</kbd> 凸/凹</p>
+        </div>
+        <div class="orm-panel normal-mask-panel" id="normalMaskPanel" hidden>
+          <div class="orm-row">
+            <b>法线局部蒙版（区分衣纹 / 刺绣）</b>
+            <button type="button" id="nmExit" class="quiet" title="退出蒙版画笔">${I('close', 14)}</button>
+          </div>
+          <div class="seg-mini nm-mode-seg">
+            <button type="button" id="nmErase" class="active" title="擦除当前法线层，让平面衣纹印花回归平整">擦除（抹平印花）</button>
+            <button type="button" id="nmPaint" title="恢复当前法线层，只刷出需要立体的刺绣或金属">恢复（刷出立体）</button>
+          </div>
+          <label class="orm-slider">大小<input id="nmSize" type="range" min="10" max="320" value="72"><output id="nmSizeOut">72</output></label>
+          <label class="orm-slider">硬度<input id="nmHard" type="range" min="0" max="95" value="35"><output id="nmHardOut">35%</output></label>
+          <label class="orm-slider">力度<input id="nmFlow" type="range" min="10" max="100" value="85"><output id="nmFlowOut">85%</output></label>
+          <div class="nm-actions">
+            <button type="button" class="secondary-button compact-mini-btn" id="nmFillBlack" title="整层先抹平，只用画笔刷出刺绣与金属扣">全抹平（仅刷局部）</button>
+            <button type="button" class="secondary-button compact-mini-btn" id="nmFillWhite" title="恢复整层全部显示">全显重置</button>
+            <button type="button" class="secondary-button compact-mini-btn" id="nmInvert">反选</button>
+            <button type="button" class="secondary-button compact-mini-btn" id="nmUndo">撤销</button>
+          </div>
+          <button type="button" class="secondary-button compact-mini-btn nm-uv-split-btn" id="nmUvSplitBtn" title="切换到左 3D 模型 + 右 2D UV 贴图分屏精准编辑">打开 2D UV 分屏</button>
+          <p class="orm-tip">按住<kbd>空格</kbd>转动模型；<kbd>[</kbd><kbd>]</kbd> 调大小；<kbd>X</kbd> 切擦除/恢复</p>
         </div>
         <div class="viewport-bg"></div>
         <div class="empty-hero" id="emptyHero">
@@ -192,6 +239,50 @@ export function buildWorkbenchHTML() {
           </div>
         </div>
       </div>
+      <section class="uv-mask-pane" id="uvMaskPane" hidden>
+        <div class="uv-pane-head">
+          <div class="uv-pane-title">
+            <strong>2D UV 贴图蒙版精修</strong>
+            <select id="uvMaskMaterial" class="compact-input uv-mat-select" hidden aria-label="选择 UV 材质"></select>
+          </div>
+          <div class="uv-pane-controls">
+            <div class="seg-mini uv-base-seg" role="group" aria-label="UV 底图">
+              <button type="button" id="uvBaseColor" class="active" title="以颜色贴图为底图对照位置">颜色底图</button>
+              <button type="button" id="uvBaseNormal" title="以实时法线贴图为底图查看抹平效果">法线底图</button>
+            </div>
+            <label class="checkbox-row uv-wire-chk" title="叠加显示 UV 网格线框"><input type="checkbox" id="uvShowWire" checked>线框</label>
+            <button type="button" class="secondary-button compact-mini-btn" id="uvResetView" title="复位 UV 视图缩放">100%</button>
+            <button type="button" class="quiet" id="uvMaskClose" title="关闭 2D UV 分屏">${I('close', 16)}</button>
+          </div>
+        </div>
+        <div class="uv-pane-toolbar">
+          <div class="seg-mini" role="group" aria-label="2D UV 编辑工具">
+            <button type="button" id="uvToolIsland" class="active" title="点击整块 UV 岛一键抹平或恢复（推荐）">点选 UV 岛</button>
+            <button type="button" id="uvToolBrush" title="用 2D 柔边画笔直接在贴图上局部涂刷">2D 画笔</button>
+          </div>
+          <div class="seg-mini" role="group" aria-label="蒙版动作">
+            <button type="button" id="uvModeErase" class="active" title="擦除当前法线层（退回平滑原法线）">擦除抹平</button>
+            <button type="button" id="uvModePaint" title="恢复当前法线层（保留立体雕刻）">恢复立体</button>
+          </div>
+          <div class="uv-pane-actions">
+            <button type="button" class="secondary-button compact-mini-btn" id="uvFillBlack" title="整张贴图先抹平，只保留手动刷出或点选恢复的 UV 岛">全抹平</button>
+            <button type="button" class="secondary-button compact-mini-btn" id="uvFillWhite" title="全部恢复显示">全显重置</button>
+            <button type="button" class="secondary-button compact-mini-btn" id="uvInvert">反选</button>
+            <button type="button" class="secondary-button compact-mini-btn" id="uvUndo">撤销</button>
+          </div>
+        </div>
+        <div class="uv-brush-row" id="uvBrushRow" hidden>
+          <label class="orm-slider">大小<input id="uvBrushSize" type="range" min="8" max="200" value="44"><output id="uvBrushSizeOut">44</output></label>
+          <label class="orm-slider">硬度<input id="uvBrushHard" type="range" min="0" max="95" value="35"><output id="uvBrushHardOut">35%</output></label>
+          <label class="orm-slider">力度<input id="uvBrushFlow" type="range" min="10" max="100" value="90"><output id="uvBrushFlowOut">90%</output></label>
+        </div>
+        <div class="uv-canvas-host" id="uvCanvasHost">
+          <canvas id="uvMaskCanvas"></canvas>
+          <div class="uv-island-tip" id="uvIslandTip" hidden></div>
+        </div>
+        <div class="uv-pane-foot">红罩 = 已抹平退回原法线 · 滚轮缩放 · 空格/右键拖动画布 · 左侧 3D 实时同步</div>
+      </section>
+      </div>
       <div class="view-status">
         <span id="bottomStatus">准备就绪</span>
         <button class="quiet-text shortcut-hint" id="shortcutBtn">快捷键 ?</button>
@@ -216,11 +307,30 @@ export function buildWorkbenchHTML() {
       <section class="panel-section">
         <div class="section-head"><span class="section-title">投射到 UV</span><span class="step-no">3</span><span class="tiny-label" id="channelLabel">基础颜色</span></div>
         <div class="normal-space-row" id="normalSpaceRow" hidden>
-          <label class="field-label" for="normalSpace">法线图片类型</label>
-          <select id="normalSpace"><option value="tangent">局部纹理 · 切线空间</option><option value="view">模型视角 · 相机空间</option></select>
-          <p class="muted-note">相机空间需与当前视角对齐：红=向右，绿=向上，蓝=朝向镜头。</p>
-          <label class="checkbox-row"><input type="checkbox" id="normalDetailOnly" checked>AI 法线只取细节（推荐）</label>
-          <p class="muted-note">实测图片模型画的整体朝向不准，只保留细小凹凸，叠加在模型原有法线上。</p>
+          <label class="field-label">法线生成模式</label>
+          <div class="segmented normal-mode-seg" id="normalModeSeg" role="group" aria-label="法线生成模式">
+            <button type="button" class="active" data-normal-mode="height" id="normalModeHeight">高度图 → 多频法线（推荐）</button>
+            <button type="button" data-normal-mode="normal" id="normalModeRgb">RGB 法线图</button>
+          </div>
+          <div class="height-synth-box" id="heightSynthBox">
+            <label class="checkbox-row" title="开启后直接把模型当前已上好色的无光视角图发给 AI 生成语义高度图（不发容易带偏细节的概念参考图）"><input type="checkbox" id="normalFromColorOnly" checked>基于当前已上色贴图生成（防参考图带偏）</label>
+            <div class="adjust-grid height-synth-grid">
+              <label title="调节最终合成切线空间法线的总凹凸强度">凹凸强度<output id="heightStrengthVal">2.4</output><input id="heightStrength" type="range" min="0.2" max="6" step="0.1" value="2.4"></label>
+              <label title="高频微纹路与毛孔裂纹权重">高频微细节<output id="heightFineVal">100%</output><input id="heightFine" type="range" min="0" max="200" step="5" value="100"></label>
+              <label title="中频浮雕与棱线凹凸权重">中频雕刻感<output id="heightMediumVal">85%</output><input id="heightMedium" type="range" min="0" max="200" step="5" value="85"></label>
+              <label title="低频大块轮廓过渡起伏权重（偏低可防止边缘假光晕）">低频起伏<output id="heightBroadVal">25%</output><input id="heightBroad" type="range" min="0" max="150" step="5" value="25"></label>
+            </div>
+            <label class="checkbox-row"><input id="heightInvert" type="checkbox">反转凹凸（黑凸白凹）</label>
+            <p class="muted-note">接力或生成黑白高度图后自动透明对齐并转切线法线；滑块实时重算，可用画笔只刷雕刻区并 RNM 叠回原法线。</p>
+          </div>
+          <div id="normalRgbOptions" hidden>
+            <label class="field-label" for="normalSpace">法线图片类型</label>
+            <select id="normalSpace"><option value="tangent">局部纹理 · 切线空间</option><option value="view">模型视角 · 相机空间</option></select>
+            <p class="muted-note">相机空间需与当前视角对齐：红=向右，绿=向上，蓝=朝向镜头。</p>
+            <label class="checkbox-row"><input type="checkbox" id="normalDetailOnly" checked>AI 法线只取细节（推荐）</label>
+            <p class="muted-note">实测图片模型画的整体朝向不准，只保留细小凹凸，叠加在模型原有法线上。</p>
+          </div>
+          <button type="button" class="secondary-button normal-brush-trigger" id="normalBrushToggle" title="直接在 3D 模型表面涂刷裂纹/木纹/沙眼/掉漆或盖浮雕印章，不改颜色贴图">开启 3D 法线雕刻笔刷 / 印章</button>
         </div>
         <div class="emissive-row" id="emissiveRow" hidden>
           <p class="muted-note">AI 只画参考图里会发光的地方（眼睛、宝石、符文等），其他地方是黑色。没有发光部位时结果会是全黑。</p>
@@ -245,6 +355,20 @@ export function buildWorkbenchHTML() {
             <p class="muted-note">在视口里涂出要投射的地方：青绿高亮与亮边为待投射区域，红色遮罩部分保持原样。<kbd>[</kbd> <kbd>]</kbd> 调大小，<kbd>X</kbd> 切换画笔 / 橡皮。</p>
           </div>
         </div>
+        <div class="sync-normal-box" id="syncNormalRow" hidden>
+          <label class="checkbox-row" title="投射颜色的同时，基于同一张对齐源图与同一局部画笔选区，用色度抑制算法生成与颜色像素严格对齐的多频法线并用 RNM 叠回原法线"><input type="checkbox" id="syncNormalOnProject" checked>同步生成匹配法线细节（色法对齐 · RNM 叠加）</label>
+          <div class="preset-pills" id="syncNormalPresets" role="group" aria-label="法线材质预设">
+            <button type="button" class="active" data-sn-preset="sculpt">通用雕刻</button>
+            <button type="button" data-sn-preset="skin">皮肤/布料</button>
+            <button type="button" data-sn-preset="metal">金属/盔甲</button>
+            <button type="button" data-sn-preset="relief">深浮雕</button>
+          </div>
+          <label class="light-slider sync-normal-slider">凹凸强度<input id="syncNormalStrength" type="range" min="0.5" max="6" step="0.1" value="2.6"><output id="syncNormalStrengthVal">2.6</output></label>
+          <div class="sync-normal-quick" id="syncNormalQuick" hidden>
+            <button type="button" class="secondary-button compact-mini-btn" id="jumpNormalAdjustBtn">微调对齐法线深浅 →</button>
+            <button type="button" class="secondary-button compact-mini-btn" id="aiColorToNormalBtn" title="用 ChatGPT / Gemini 依据已上色表面语义生成黑白高度图并转物理法线">AI 由颜色转高度法线 →</button>
+          </div>
+        </div>
         <button class="generate-btn" id="projectBtn" disabled>${I('wand', 16)}投射并烘焙到 UV</button>
         <button class="secondary-button" id="discardBtn" hidden>放弃这张结果</button>
         <details class="fine-tune">
@@ -263,17 +387,62 @@ export function buildWorkbenchHTML() {
       </section>
 
       <section class="panel-section normal-section" id="normalSection" hidden>
-        <div class="section-head"><span class="section-title">从颜色生成法线</span></div>
-        <div class="adjust-grid"><label>凹凸强度<output id="normalStrengthValue">2.0</output><input id="normalStrength" type="range" min="0.1" max="8" step="0.1" value="2"></label></div>
-        <label class="checkbox-row"><input type="checkbox" id="normalFlip">输入为 DirectX 法线（转换绿色通道）</label>
-        <button class="secondary-button" id="normalGenerateBtn">生成并替换法线</button>
-        <p class="muted-note">根据当前 UV 颜色亮度估算高度；适合织物和细小纹理。</p>
+        <div class="section-head"><span class="section-title">全模型色法对齐法线</span></div>
+        <div class="preset-pills" id="uvNormalPresets" role="group" aria-label="全模型法线材质预设">
+          <button type="button" class="active" data-uv-preset="sculpt">通用雕刻</button>
+          <button type="button" data-uv-preset="skin">皮肤/布料</button>
+          <button type="button" data-uv-preset="metal">金属/盔甲</button>
+          <button type="button" data-uv-preset="relief">深浮雕</button>
+        </div>
+        <div class="adjust-grid"><label>凹凸强度<output id="normalStrengthValue">2.6</output><input id="normalStrength" type="range" min="0.2" max="6" step="0.1" value="2.6"></label></div>
+        <label class="checkbox-row"><input type="checkbox" id="uvNormalBlend" checked>RNM 叠加到原法线（保留大结构）</label>
+        <label class="checkbox-row"><input type="checkbox" id="normalFlip">输出翻转为 DirectX 绿通道</label>
+        <button class="secondary-button" id="normalGenerateBtn">全模型颜色提取对齐法线</button>
+        <p class="muted-note">自动抑制彩绘假边并按材质纹理自适应标定凹凸；生成后可在「图层」实时二次微调。</p>
       </section>
 
       <section class="panel-section layers-section">
         <div class="section-head"><span class="section-title">图层 <span class="count" id="layerCount">0</span></span><button id="deleteLayer" class="quiet" title="删除选中图层">${I('close', 15)}</button></div>
         <div class="layer-list" id="layerList"><div class="empty-layers">投射或替换贴图后，图层会出现在这里。</div></div>
         <div class="adjust-grid layer-opacity"><label>图层不透明度<output id="opacityValue">100%</output><input id="opacitySlider" type="range" min="0" max="100" value="100"></label></div>
+        <div class="layer-normal-inspector" id="layerNormalInspector" hidden>
+          <div class="lni-head">
+            <strong>法线实时微调</strong>
+            <span class="lni-status" id="lnStatus">实时就绪</span>
+          </div>
+          <label class="orm-slider" title="瞬时调整当前法线层的整体深浅倍率（零等待）">深度倍率<input id="lnGain" type="range" min="10" max="250" step="5" value="100"><output id="lnGainVal">100%</output></label>
+          <label class="checkbox-row"><input type="checkbox" id="lnInvertXY">反转凹凸方向（黑凸白凹 / 阴阳翻转）</label>
+          <div class="lni-recipe" id="lnRecipeBox" hidden>
+            <div class="preset-pills" id="lnPresets" role="group" aria-label="法线图层预设">
+              <button type="button" class="active" data-ln-preset="sculpt">通用雕刻</button>
+              <button type="button" data-ln-preset="skin">皮肤/布料</button>
+              <button type="button" data-ln-preset="metal">金属/盔甲</button>
+              <button type="button" data-ln-preset="relief">深浮雕</button>
+            </div>
+            <div class="adjust-grid lni-grid">
+              <label>凹凸强度<output id="lnStrengthVal">2.6</output><input id="lnStrength" type="range" min="0.3" max="6" step="0.1" value="2.6"></label>
+              <label>高频细节<output id="lnFineVal">100%</output><input id="lnFine" type="range" min="0" max="200" step="5" value="100"></label>
+              <label>中频雕刻<output id="lnMediumVal">95%</output><input id="lnMedium" type="range" min="0" max="200" step="5" value="95"></label>
+              <label>低频起伏<output id="lnBroadVal">35%</output><input id="lnBroad" type="range" min="0" max="150" step="5" value="35"></label>
+              <label id="lnChromaWrap">彩绘防假边<output id="lnChromaVal">72%</output><input id="lnChroma" type="range" min="0" max="150" step="5" value="72"></label>
+              <label id="lnNoiseWrap">底噪过滤<output id="lnNoiseVal">27%</output><input id="lnNoise" type="range" min="0" max="100" step="5" value="27"></label>
+            </div>
+            <p class="muted-note">拖动 1K 实时预览，松手自动真 4K 原生直算精烘。</p>
+          </div>
+          <div class="ln-mask-box" id="lnMaskBox">
+            <div class="ln-mask-head">
+              <strong>局部蒙版 · 区分衣纹 / 刺绣</strong>
+              <span class="ln-mask-badge" id="lnMaskBadge" hidden>已启用蒙版</span>
+            </div>
+            <button type="button" class="generate-btn secondary-generate compact-mini-btn ln-uv-split-btn" id="lnMaskUvSplitBtn" title="左侧实时 3D 预览，右侧 2D UV 贴图精准点选 UV 岛或画笔擦除，零遮挡零误伤">3D + 2D UV 分屏精修（推荐）</button>
+            <div class="ln-mask-actions">
+              <button type="button" class="secondary-button compact-mini-btn" id="lnMaskEraseBtn" title="直接用 3D 画笔抹平印花布纹、保留立体刺绣与金属">擦除平面衣纹（3D画笔）</button>
+              <button type="button" class="secondary-button compact-mini-btn" id="lnMaskPaintOnlyBtn" title="先全部抹平，再用 3D 画笔只刷出要立体的部位">只刷要立体的部位</button>
+            </div>
+            <button type="button" class="secondary-button compact-mini-btn ln-zone-btn" id="lnZoneFilterBtn" title="先按颜色自动分材质，勾选保留金属扣/刺绣，跳过平面布料">按材质分区过滤（跳过布料）</button>
+            <div class="ln-zone-pills" id="lnZonePills" hidden></div>
+          </div>
+        </div>
       </section>
 
       <section class="panel-section pbr-section">
@@ -348,9 +517,16 @@ export function buildWorkbenchHTML() {
 <div class="modal-backdrop" id="exportModal">
   <div class="api-modal">
     <div class="modal-head"><div><div class="modal-kicker">导出当前成果</div><h2>选择导出内容</h2></div><button id="closeExport" class="quiet" title="关闭">${I('close', 18)}</button></div>
+    <div class="export-normal-fmt-bar" id="exportNormalFormatBar">
+      <span class="export-fmt-label">法线贴图引擎格式</span>
+      <div class="segmented" role="group" aria-label="导出法线绿通道格式">
+        <button type="button" class="active" data-export-normal-fmt="opengl">OpenGL（Blender / Unity）</button>
+        <button type="button" data-export-normal-fmt="directx">DirectX（UE5 / 3ds Max）</button>
+      </div>
+    </div>
     <div class="export-options">
       <button id="exportColor">${I('image', 20)}<span><strong>基础颜色 PNG</strong><small>按每个材质导出 UV 贴图</small></span></button>
-      <button id="exportNormal">${I('layers', 20)}<span><strong>法线 PNG</strong><small>导出当前材质的法线贴图</small></span></button>
+      <button id="exportNormal">${I('layers', 20)}<span><strong>法线 PNG</strong><small id="exportNormalDesc">OpenGL (+Y 向上 · Blender / Unity 直用)</small></span></button>
       <button id="exportUnity">${I('layers', 20)}<span><strong>Unity URP 贴图</strong><small>MetallicSmoothness + AO 两张 PNG</small></span></button>
       <button id="exportEmissive">${I('wand', 20)}<span><strong>自发光 PNG</strong><small>黑色 = 不发光；UE5 接 Emissive Color，Unity 勾 Emission</small></span></button>
       <button id="exportRough">${I('layers', 20)}<span><strong>粗糙度 PNG / 金属度 PNG</strong><small>两张单独的黑白贴图（白 = 粗糙 / 金属）</small></span></button>
@@ -400,6 +576,14 @@ export function buildWorkbenchHTML() {
       </div>
       <span class="muted-note" id="relayStatusMeta">已锁定当前视角</span>
       <button type="button" id="closeWebRelay" class="quiet" title="收起（保持锁定当前视角）">${I('close', 18)}</button>
+    </div>
+
+    <div class="relay-mode-bar" id="relayNormalModeBar" hidden>
+      <span class="relay-mode-label">法线接力格式</span>
+      <div class="segmented" role="group" aria-label="网页接力法线格式">
+        <button type="button" class="active" data-normal-mode="height" id="relayNormalHeightBtn">黑白高度图 → 多频法线（推荐）</button>
+        <button type="button" data-normal-mode="normal" id="relayNormalRgbBtn">直接 RGB 法线</button>
+      </div>
     </div>
 
     <div class="relay-step">

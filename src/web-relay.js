@@ -15,17 +15,19 @@ import { buildGenerationPrompt } from './generation-prompts.js';
  * @param {Record<string, string>} [options.roleMap] 角色中文名称映射表
  * @returns {Array<{ index: number, kind: 'viewport'|'reference', badge: string, title: string, roleLabel: string, dataUrl: string, fileName: string, isPrimary: boolean }>}
  */
-export function buildWebRelayItems({ viewportImage = '', transparentViewport = false, references = [], roleMap = {} } = {}) {
+export function buildWebRelayItems({ viewportImage = '', transparentViewport = false, references = [], roleMap = {}, fromColorMap = false } = {}) {
   const items = [];
   if (viewportImage) {
     items.push({
       index: 1,
       kind: 'viewport',
-      badge: '图 1 · 必发视角基准',
-      title: transparentViewport ? '透明底无光视角图 (1536×1536 PNG)' : '无光基准视角图 (1536×1536)',
-      roleLabel: '待上色模型视角',
+      badge: fromColorMap ? '图 1 · 已上色颜色基准' : '图 1 · 必发视角基准',
+      title: fromColorMap
+        ? '已上色透明底颜色视图 (1536×1536 PNG)'
+        : (transparentViewport ? '透明底无光视角图 (1536×1536 PNG)' : '无光基准视角图 (1536×1536)'),
+      roleLabel: fromColorMap ? '待转高度图颜色视角' : '待上色模型视角',
       dataUrl: viewportImage,
-      fileName: '映纹-图1-视角基准.png',
+      fileName: fromColorMap ? '映纹-图1-颜色视角基准.png' : '映纹-图1-视角基准.png',
       isPrimary: false,
     });
   }
@@ -58,15 +60,21 @@ export function buildWebRelayItems({ viewportImage = '', transparentViewport = f
  */
 export function buildWebRelayPrompt({
   channel = 'color',
+  normalMode = 'normal',
   extra = '',
   closeup = false,
   references = [],
   primaryIndex = 0,
   refOnlyActive = false,
+  fromColorMap = false,
 } = {}) {
-  const basePrompt = buildGenerationPrompt({ channel, extra, closeup, references, primaryIndex });
+  const basePrompt = buildGenerationPrompt({ channel, normalMode, extra, closeup, references, primaryIndex, fromColorMap });
   const headerLines = ['[Web Image Generation Relay — Attach images in this exact order]'];
-  if (channel === 'normal') {
+  if (channel === 'normal' && normalMode === 'height' && fromColorMap) {
+    headerLines.push('- Image 1: The transparent-background, already-textured BASE-COLOR 3D model viewport render to semantically convert into a pixel-aligned grayscale relief height map (STRICT GEOMETRY, SCALE, POSITION & SILHOUETTE LOCK).');
+  } else if (channel === 'normal' && normalMode === 'height') {
+    headerLines.push('- Image 1: The transparent-background PNG 3D model viewport render to convert into a grayscale relief height map (STRICT GEOMETRY, SCALE, POSITION & SILHOUETTE LOCK).');
+  } else if (channel === 'normal') {
     headerLines.push('- Image 1: The 3D model viewport render to convert into a view-space normal map (STRICT GEOMETRY & SILHOUETTE LOCK).');
   } else if (channel === 'emissive') {
     headerLines.push('- Image 1: The 3D model viewport render to generate an emission mask for (STRICT GEOMETRY & SILHOUETTE LOCK).');
@@ -88,7 +96,9 @@ export function buildWebRelayPrompt({
   }
 
   let footer;
-  if (channel === 'normal') {
+  if (channel === 'normal' && normalMode === 'height') {
+    footer = "WEB RELAY OUTPUT RULE: Output a single 1:1 square grayscale PNG image with a TRUE TRANSPARENT BACKGROUND (alpha = 0 outside the model silhouette AND inside any cutouts/holes such as eye sockets or mouth openings). Do NOT draw a grey/white backdrop or fake checkerboard pattern. Inside the silhouette encode pure grayscale surface relief ONLY (white=raised carving, mid-grey=neutral, black=recessed groove; ignore flat paint color differences), matching Image 1's exact framing, scale, position and silhouette, with no color, text, borders or multi-view collage.";
+  } else if (channel === 'normal') {
     footer = "WEB RELAY OUTPUT RULE: Output a single 1:1 square PNG image matching Image 1's exact framing, silhouette and flat neutral background RGB(128,128,255) outside the model, with no text, borders, captions or multi-view collage.";
   } else if (channel === 'emissive') {
     footer = "WEB RELAY OUTPUT RULE: Output a single 1:1 square PNG image matching Image 1's exact framing, silhouette and pure black background (#000000) outside glowing areas, with no text, borders, captions or multi-view collage.";

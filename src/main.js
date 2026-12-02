@@ -2,15 +2,19 @@ import './style.css';
 import { createScene } from './scene.js';
 import { buildGenerationPrompt, buildUvRefinePrompt } from './generation-prompts.js';
 import { matteImage, alignImageToMask, delightImage, emissiveFilter } from './matting.js';
-import { detailNormal } from './normal-detail.js';
+import { detailNormal, heightMapToMultiFreqNormal, colorToAlignedMultiFreqNormal, NORMAL_DETAIL_PRESETS } from './normal-detail.js';
 import { createBrushMask } from './brush-mask.js';
 import { createOrmBrush } from './orm-brush.js';
+import { createNormalBrush, NORMAL_BRUSH_PRESETS } from './normal-brush.js';
+import { createLayerMaskBrush } from './layer-mask-brush.js';
+import { createUvMaskEditor } from './uv-mask-editor.js';
 import { mountQualityPanel } from './quality-panel.js';
 import { mountBatchPanel } from './batch-panel.js';
 
 import { icon as I } from './icons.js';
 import { formatMeshStats } from './mesh-stats.js';
 import { buildWorkbenchHTML } from './workbench-template.js';
+import { initI18n, t } from './i18n.js';
 import { createSessionGuard } from './session-guard.js';
 import { createProjectStore, canvasToPngBlob, dataUrlToBlob, blobToDataUrl } from './project-store.js';
 import {
@@ -23,10 +27,12 @@ import {
 } from './web-relay.js';
 
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
-const state={modelLoaded:false,abort:null,timer:null,channel:'color',mode:'edits',size:4096,projSeq:0,source:null,sources:{color:null,normal:null,emissive:null},webRelay:null,reference:null,references:[],activeRefId:null,refOnlyActive:false,selected:null,busy:false,useServerConfig:false,serverConfig:null,api:{baseUrl:'https://api.openai.com/v1',model:'gpt-image-2',apiKey:''}};
+const readExportNormalFmt=()=>{try{return localStorage.getItem('yingwen.exportNormalFormat')==='directx'?'directx':'opengl';}catch{return 'opengl';}};
+const state={modelLoaded:false,abort:null,timer:null,channel:'color',mode:'edits',normalMode:'height',normalFromColorOnly:true,syncNormalPreset:'sculpt',syncNormalLayerId:null,uvNormalPreset:'sculpt',exportNormalFormat:readExportNormalFmt(),heightSynth:{strength:2.4,fine:100,medium:85,broad:25,invert:false},size:4096,projSeq:0,source:null,sources:{color:null,normal:null,emissive:null},webRelay:null,reference:null,references:[],activeRefId:null,refOnlyActive:false,selected:null,busy:false,useServerConfig:false,serverConfig:null,api:{baseUrl:'https://api.openai.com/v1',model:'gpt-image-2',apiKey:''}};
 try{const previous=JSON.parse(localStorage.getItem('modddif-api')||'null');if(previous){state.api.baseUrl=previous.baseUrl||previous.base||state.api.baseUrl;state.api.model=previous.model||state.api.model;}localStorage.removeItem('modddif-api');const saved=JSON.parse(localStorage.getItem('texture-workbench-config')||'{}');state.api.baseUrl=saved.baseUrl||state.api.baseUrl;state.api.model=saved.model||state.api.model;}catch{}
 document.title='映纹工坊 · 3D 贴图工作台';
 $('#app').innerHTML=buildWorkbenchHTML();
+initI18n({root:document.body,selectEl:$('#langSelect'),onChange:()=>{try{uvMaskEditor?.render?.();}catch{}try{if(scene?.getZones?.())renderZones();}catch{}try{if(lastToastRaw&&$('#bottomStatus'))$('#bottomStatus').textContent=t(lastToastRaw);}catch{}}});
 state.size=Number($('#resolutionSelect')?.value)||4096;
 $('#canvasSize').textContent=`${state.size} × ${state.size}`;
 
@@ -195,7 +201,12 @@ function buildDraftPayload({id,title='',kind='auto',now=new Date()}){
       blobProviders.set(blobKey,()=>canvasToPngBlob(e.canvas));
       return {recordIdx:e.recordIdx,width:e.width,height:e.height,blobKey};
     });
-    return {id:l.id,name:l.name,channel:l.channel,visible:l.visible,opacity:l.opacity,blend:l.blend,hasSource:!!sourceBlobKey,sourceBlobKey,entries:entriesMeta};
+    const maskEntriesMeta=(l.maskEntries||[]).map(e=>{
+      const blobKey=`layer-mask:${l.id}:${e.recordIdx}`;
+      blobProviders.set(blobKey,()=>canvasToPngBlob(e.canvas));
+      return {recordIdx:e.recordIdx,width:e.width,height:e.height,blobKey};
+    });
+    return {id:l.id,name:l.name,channel:l.channel,visible:l.visible,opacity:l.opacity,blend:l.blend,normalGain:l.normalGain??1,invertXY:!!l.invertXY,isSculptLayer:!!l.isSculptLayer,maskZoneSelection:Array.isArray(l.maskZoneSelection)?[...l.maskZoneSelection]:null,hasSource:!!sourceBlobKey,sourceBlobKey,entries:entriesMeta,maskEntries:maskEntriesMeta};
   });
 
   const pendingMeta={};
@@ -232,6 +243,11 @@ function buildDraftPayload({id,title='',kind='auto',now=new Date()}){
       size:state.size,
       channel:state.channel,
       mode:state.mode,
+      normalMode:state.normalMode,
+      normalFromColorOnly:!!state.normalFromColorOnly,
+      syncNormalPreset:state.syncNormalPreset,
+      uvNormalPreset:state.uvNormalPreset,
+      heightSynth:{...state.heightSynth},
       prompt:promptText,
       apiSize:$('#apiSize')?.value||'1024x1024',
       closeup:!!$('#closeupToggle')?.checked,
@@ -302,7 +318,9 @@ function resetWorkspaceUI(){
   $('#orientBox').hidden=true;
   $('#assemblyBox').hidden=true;
   $('#partsBox').hidden=true;
+  $('#projectName').removeAttribute('data-no-i18n');
   $('#projectName').textContent='未导入模型';
+  $('#modelLabel').removeAttribute('data-no-i18n');
   $('#modelLabel').textContent='导入你的模型';
   state.selected=null;
   refreshLayers();
@@ -389,7 +407,7 @@ async function renderHistoryModal(){
   $$('[data-hist-del]').forEach(btn=>btn.onclick=async()=>{
     const id=btn.dataset.histDel;
     const item=items.find(x=>x.id===id);
-    if(!confirm(`删除历史存档「${item?.title||'未命名'}」？\n（仅删除该记录，同模型其他快照会保留）`))return;
+    if(!confirm(t(`删除历史存档「${item?.title||'未命名'}」？\n（仅删除该记录，同模型其他快照会保留）`)))return;
     const res=await projectStore.deleteHistory(id);
     if(id===currentProjectId){currentProjectId=null;currentProjectTitle='';}
     updateHistoryBadge(res.count);
@@ -405,7 +423,7 @@ $('#saveBadge').onclick=async()=>{
   else toast('当前工作区暂无可暂存的改动。');
 };
 $('#clearDraftBtn').onclick=async()=>{
-  if(!confirm('确定清空浏览器本地保存的全部历史存档与草稿，并重置工作区吗？此操作无法撤销。'))return;
+  if(!confirm(t('确定清空浏览器本地保存的全部历史存档与草稿，并重置工作区吗？此操作无法撤销。')))return;
   clearTimeout(draftTimer);draftTimer=null;
   try{sessionStorage.removeItem('yingwen-restore-guard');}catch{}
   await projectStore.clearSnapshot();
@@ -438,6 +456,8 @@ $('#newBlankProjectBtn').onclick=async()=>{
   clearTimeout(draftTimer);draftTimer=null;
   if(hasWorkspaceContent())await saveDraftNow();
   draftState.restoring=true;
+  leaveNormalBrush?.();
+  leaveNormalMaskBrush?.();
   try{
     resetWorkspaceUI();
     currentProjectId=crypto.randomUUID();
@@ -448,27 +468,36 @@ $('#newBlankProjectBtn').onclick=async()=>{
 };
 
 $('#shortcutBtn').onclick=()=>$('#shortcutHelp').toggleAttribute('hidden');
-let toastTimer;
-function toast(message,error=false){clearTimeout(toastTimer);$('#toastText').textContent=String(message);$('#toast').classList.toggle('error',error);$('#toast').classList.add('show');$('#bottomStatus').textContent=String(message);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),4500);}
+let toastTimer, lastToastRaw='';
+function toast(message,error=false){clearTimeout(toastTimer);lastToastRaw=String(message);const msg=t(lastToastRaw);$('#toastText').textContent=msg;$('#toast').classList.toggle('error',error);$('#toast').classList.add('show');$('#bottomStatus').textContent=msg;toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),4500);}
 function status(message){$('#sceneStatus').textContent=message;if(message!=='实时 3D 预览')$('#bottomStatus').textContent=message;}
 const escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let scene;
+let uvMaskEditor=null, uvMaskSplitOpen=false, uvMaskRecordKey=null;
 scene=createScene($('#viewport'),toast,()=>{refreshLayers();if(!draftState.restoring&&!bootPending)scheduleDraftSave(800);});
 if(import.meta.env.DEV)window.__workbench={scene,state};
 // Automation bridge: lets AI agents and scripts drive the workbench programmatically.
 import('./automation.js').then(m=>m.startAutomation({scene,state,callScene,loadSource,toast,buildGenerationPrompt,buildUvRefinePrompt,currentModel,autoMatte,prepareNormal})).catch(e=>toast(`自动化接口初始化失败：${e.message}`,true));
-const DIRTY_SCENE_METHODS=new Set(['project','applyUV','projectViews','generateNormal','overlayMicroNormal','bakeShapeShade','applyUvRefine','bakeAOMap','computeZones','transferHires','smoothNormals','deleteLayer','setLayer']);
+const DIRTY_SCENE_METHODS=new Set(['project','applyUV','projectViews','generateNormal','overlayMicroNormal','paintNormal','clearNormalPaint','paintLayerMask','fillLayerMask','invertLayerMask','undoLayerMask','applyZonesToLayerMask','applyUvIslandToLayerMask','paintLayerMask2D','reprojectNormalLayer','rebuildUvNormalLayer','bakeShapeShade','applyUvRefine','bakeAOMap','computeZones','transferHires','smoothNormals','deleteLayer','setLayer']);
 const EXPORT_SCENE_METHODS=new Set(['exportTexture','exportGLB']);
 async function callScene(method,...args){if(typeof scene[method]!=='function')throw new Error('该操作尚未就绪，请稍后重试。');const res=await scene[method](...args);if(DIRTY_SCENE_METHODS.has(method)){sessionGuard.markDirty();scheduleDraftSave(500);}if(EXPORT_SCENE_METHODS.has(method)){sessionGuard.markExported();scheduleDraftSave(400);}return res;}
 async function runTask(label,fn){if(state.busy)return;state.busy=true;status(label);$$('.generate-btn').forEach(b=>b.disabled=true);try{const result=await fn();refreshLayers();return result}catch(error){if(error.name==='AbortError')toast('已取消生成，视角已恢复可操作。');else toast(error.message||'操作失败，请重试。',true)}finally{state.busy=false;updateButtons();syncLock();status('实时 3D 预览');}}
-function updateButtons(){if(typeof syncBrushUI==='function'&&$('#brushBox'))$('#brushBox').hidden=!state.source;const uvMap=!!state.source&&!state.source.projectionSnapshot&&state.uvMatch>.7;$('#replaceUVBtn').classList.toggle('generate-btn',uvMap);$('#replaceUVBtn').classList.toggle('secondary-button',!uvMap);const box=$('.fine-tune');if(uvMap&&$('#replaceUVBtn').parentElement!==box.parentElement)box.before($('#replaceUVBtn'));else if(!uvMap&&$('#replaceUVBtn').parentElement!==box)box.append($('#replaceUVBtn'));$('#projectBtn').classList.toggle('secondary-generate',uvMap);$('#opacitySlider').disabled=!(scene?.getLayers?.()||[]).length;for(const id of ['projectBtn','replaceUVBtn','downloadSource'])$(`#${id}`).disabled=!state.source||state.busy;$('#projectBtn').title=state.source?'':'先生成或上传一张图片';$$('.generate-btn:not(#projectBtn)').forEach(b=>b.disabled=state.busy);$('#discardBtn').hidden=!state.source;$('#projectEmpty').hidden=!!state.source;$('#projectBtn').hidden=!state.source;$('#bannerProject').disabled=$('#unlockView').disabled=state.busy;}
+function updateButtons(){if(typeof syncBrushUI==='function'&&$('#brushBox'))$('#brushBox').hidden=!state.source;if($('#syncNormalRow'))$('#syncNormalRow').hidden=!state.source||state.channel!=='color';const uvMap=!!state.source&&!state.source.projectionSnapshot&&state.uvMatch>.7;$('#replaceUVBtn').classList.toggle('generate-btn',uvMap);$('#replaceUVBtn').classList.toggle('secondary-button',!uvMap);const box=$('.fine-tune');if(uvMap&&$('#replaceUVBtn').parentElement!==box.parentElement)box.before($('#replaceUVBtn'));else if(!uvMap&&$('#replaceUVBtn').parentElement!==box)box.append($('#replaceUVBtn'));$('#projectBtn').classList.toggle('secondary-generate',uvMap);$('#opacitySlider').disabled=!(scene?.getLayers?.()||[]).length;for(const id of ['projectBtn','replaceUVBtn','downloadSource'])$(`#${id}`).disabled=!state.source||state.busy;$('#projectBtn').title=state.source?'':'先生成或上传一张图片';$$('.generate-btn:not(#projectBtn)').forEach(b=>b.disabled=state.busy);$('#discardBtn').hidden=!state.source;$('#projectEmpty').hidden=!!state.source;$('#projectBtn').hidden=!state.source;$('#bannerProject').disabled=$('#unlockView').disabled=state.busy;
+  if($('#discardBtn'))$('#discardBtn').textContent=state.source?.projected?'清空待投图片':'放弃这张结果';
+  const hasSyncLayer=!!state.syncNormalLayerId&&(scene?.getLayers?.()||[]).some(l=>l.id===state.syncNormalLayerId);
+  if($('#syncNormalQuick'))$('#syncNormalQuick').hidden=!(state.source?.projected&&state.channel==='color');
+  if($('#jumpNormalAdjustBtn'))$('#jumpNormalAdjustBtn').hidden=!hasSyncLayer;
+  if(typeof syncBrushUI==='function')syncBrushUI();
+}
 function applyServerConfig(c){state.serverConfig=c?.configured?c:null;state.useServerConfig=!!state.serverConfig;if(state.serverConfig){state.api.baseUrl=c.baseUrl;$('#apiBase').value=c.baseUrl;}
-  $('#apiStatus').textContent=state.serverConfig?`接口已连接 · ${c.source==='下载目录 .env'?'开发者配置':'本机已保存'}`:'未连接接口 · 点右上角「接口设置」';
+  const apiStatusText=state.serverConfig?`接口已连接 · ${c.source==='下载目录 .env'?'开发者配置':'本机已保存'}`:'未连接接口 · 点右上角「接口设置」';
+  $('#apiStatus').textContent=state.serverConfig?'接口已连接':'未接 API';
+  $('#apiStatus').title=apiStatusText;
   $('#apiState').textContent=state.serverConfig?`已连接：${c.baseUrl}（${c.source}）。要换密钥，直接填新的再保存。`:'还没有保存密钥。填一次即可，之后打开软件会自动连接。';
   $('#clearApi').hidden=!state.serverConfig||c.source==='下载目录 .env';}
 function openAPI(){$('#apiKey').value='';$('#apiModal').classList.add('open');setTimeout(()=>$('#apiKey').focus(),50);}
 function readDataURL(file){return new Promise((resolve,reject)=>{if(!file?.type.startsWith('image/'))return reject(Error('请选择 PNG、JPG 或 WebP 图片。'));if(file.size>500*1024*1024)return reject(Error('图片超过 500 MB，请先压缩。'));const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('图片读取失败。'));reader.readAsDataURL(file);});}
-async function loadSource(url,name='生成图片',projectionSnapshot=null,generation=null,{skipSave=false,silent=false,blobKey=null}={}){state.uvMatch=projectionSnapshot?0:await (scene.uvMatchScore?.(url,name)||0);const image=new Image();image.src=url;await image.decode();state.source={url,name,projectionSnapshot,generation,width:image.naturalWidth,height:image.naturalHeight,blobKey:blobKey||`pending:${state.channel}:${crypto.randomUUID()}`};state.sources[state.channel]=state.source;await callScene('setTexture',url,{channel:state.channel,name});const sp=$('#sourcePreview');sp.classList.add('has-image');sp.innerHTML='<img alt="待投射贴图"><span class="preview-zoom-tip">点击看全图</span>';sp.querySelector('img').src=url;$('#overlayImage').src=url;resetBrush();$('#sourceMeta').textContent=`${name}${projectionSnapshot?' · 已锁定生成视角':''}`;$('#downloadSource').disabled=false;if(projectionSnapshot)callScene('lockView',projectionSnapshot);syncLock();$('#projectionOverlay').classList.add('visible');$('#overlayToggle').classList.add('active');updateOverlay();updateSizeFacts();updateButtons();if(!generation&&!silent)toast(state.uvMatch>.7?`这张图和模型 UV 吻合（${Math.round(state.uvMatch*100)}%），已把「直接替换」设为主按钮。`:'图片已加载，转到对应角度后投射。');if(!skipSave)scheduleDraftSave(500);}
+async function loadSource(url,name='生成图片',projectionSnapshot=null,generation=null,{skipSave=false,silent=false,blobKey=null}={}){state.uvMatch=projectionSnapshot?0:await (scene.uvMatchScore?.(url,name)||0);const image=new Image();image.src=url;await image.decode();state.source={url,name,projectionSnapshot,generation,projected:false,width:image.naturalWidth,height:image.naturalHeight,blobKey:blobKey||`pending:${state.channel}:${crypto.randomUUID()}`};state.sources[state.channel]=state.source;await callScene('setTexture',url,{channel:state.channel,name});if(!skipSave)state.syncNormalLayerId=null;const sp=$('#sourcePreview');sp.classList.add('has-image');sp.innerHTML='<img alt="待投射贴图"><span class="preview-zoom-tip">点击看全图</span>';sp.querySelector('img').src=url;$('#overlayImage').src=url;resetBrush();$('#sourceMeta').textContent=`${name}${projectionSnapshot?' · 已锁定生成视角':''}`;$('#downloadSource').disabled=false;if(projectionSnapshot)callScene('lockView',projectionSnapshot);syncLock();$('#projectionOverlay').classList.add('visible');$('#overlayToggle').classList.add('active');updateOverlay();updateSizeFacts();updateButtons();if(!generation&&!silent)toast(state.uvMatch>.7?`这张图和模型 UV 吻合（${Math.round(state.uvMatch*100)}%），已把「直接替换」设为主按钮。`:'图片已加载，转到对应角度后投射。');if(!skipSave)scheduleDraftSave(500);}
 // Three independent numbers: what we asked for, what the provider really returned, what the UV bake will be.
 function updateSizeFacts(){const src=state.source;$('#sizeFacts').hidden=!src;if(!src)return;const g=src.generation;$('#factRequested').textContent=g?.requestedSize||'—（上传图片）';const native=g?.requestedSize&&/^\d+x\d+$/.test(g.requestedSize)&&g.requestedSize!==`${src.width}x${src.height}`;$('#factActual').textContent=`${src.width} × ${src.height}${native?' · 与请求不符':''}`;$('#factActual').classList.toggle('warn',!!native);const bake=state.size;$('#factBake').textContent=`${bake} × ${bake}${src.width<bake?` · 由 ${src.width}px 图片投射，非原生细节`:''}`;if(g?.matte)$('#factActual').textContent+=g.matte.nativeAlpha?` · 透明 PNG (${(g.matte.removed*100).toFixed(0)}% 透明)`:` · 已抠底 ${(g.matte.removed*100).toFixed(0)}%`;if(g?.align?.applied)$('#factActual').textContent+=` · 自动对齐 ${Math.round(g.align.beforeIoU*100)}%→${Math.round(g.align.afterIoU*100)}%`;$('#factTime').textContent=g?.timing?`${(g.timing.totalMs/1000).toFixed(1)} 秒${g.timing.upstreamMs?`（服务商 ${(g.timing.upstreamMs/1000).toFixed(1)} 秒）`:''}${g.timing.retries?` · 重试 ${g.timing.retries} 次`:''}`:'—';}
 function syncLock(){
@@ -491,20 +520,24 @@ function ensureBrush(){if(!brush)brush=createBrushMask({overlay:$('#projectionOv
 function syncBrushUI(){$('#brushBox').hidden=!state.source;const st=brush?.state;
   if(st){$('#brushPaint').classList.toggle('active',st.mode==='paint');$('#brushErase').classList.toggle('active',st.mode==='erase');$('#brushSize').value=Math.round(st.size);$('#brushSizeValue').textContent=Math.round(st.size);}
   $('#brushCover').textContent=brush&&brush.isActive()?`投射 ${Math.round(brush.coverage()*100)}%`:'';
-  $('#projectBtn').lastChild.textContent=brush&&brush.isActive()?'投射涂选的部分':'投射并烘焙到 UV';}
+  const projected=!!state.source?.projected;
+  $('#projectBtn').lastChild.textContent=brush&&brush.isActive()?(projected?'重新投射涂选的部分':'投射涂选的部分'):(projected?'重新投射当前图':'投射并烘焙到 UV');}
 function updateOverlay(){$('#overlayImage').style.opacity=Number($('#overlayOpacitySlider').value)/100;const scale=Number($('#scaleSlider').value)/100,x=Number($('#offsetXSlider').value),y=Number($('#offsetYSlider').value),angle=Number($('#rotationSlider').value);$('#projectionOverlay').style.transform=`translate(${x}%,${-y}%)`;$('#overlayImage').style.transform=`scale(${scale}) rotate(${-angle}deg)`;}
-function refreshLayers(){if(typeof scene?.getLayers!=='function')return;const layers=scene.getLayers()||[];if(!layers.some(l=>l.id===state.selected))state.selected=layers.at(-1)?.id??null;$('#layerCount').textContent=layers.length;$('#layerList').innerHTML=layers.length?layers.slice().reverse().map(l=>`<div class="layer-item ${l.id===state.selected?'selected':''}" data-layer="${escapeHTML(l.id)}"><button class="layer-eye" data-eye="${escapeHTML(l.id)}" title="切换图层显隐">${I(l.visible===false?'eyeOff':'eye',15)}</button><button type="button" class="layer-thumb ${l.thumbnail?'has-image':''}" data-layer-preview="${escapeHTML(l.id)}" title="点击放大查看映射内容">${l.thumbnail?`<img src="${l.thumbnail}" alt="${escapeHTML(l.name||'贴图图层')}">`:I(l.channel==='normal'?'layers':l.channel==='emissive'?'wand':'image',16)}</button><div class="layer-copy"><strong>${escapeHTML(l.name||'贴图图层')}</strong><span>${l.channel==='normal'?'法线':l.channel==='emissive'?'自发光':'基础颜色'} · ${Math.round((l.opacity??1)*100)}%</span></div></div>`).join(''):'<div class="empty-layers">投射或替换贴图后，图层会出现在这里。</div>';$$('[data-layer]').forEach(el=>{const layer=layers.find(l=>String(l.id)===el.dataset.layer);el.onclick=e=>{if(e.target.closest('[data-eye],[data-layer-preview]'))return;state.selected=layer.id;refreshLayers()};el.querySelector('[data-eye]').onclick=async()=>{await callScene('setLayer',layer.id,{visible:layer.visible===false});refreshLayers()};el.querySelector('[data-layer-preview]').onclick=()=>{const preview=scene.getLayerPreview?.(layer.id,{size:1024});if(!preview)return;const chText=layer.channel==='normal'?'法线':layer.channel==='emissive'?'自发光':'基础颜色';openLightbox({kicker:`图层映射预览 · ${chText}`,title:preview.name,src:preview.sourceUrl,uvSrc:preview.uvUrl,defaultTab:'uv',meta:preview.hasSource?'可点击右上角切换对比「投射源图」与「UV 映射结果」':'当前显示该图层全部材质合并后的 UV 映射结果'});};});const selected=layers.find(l=>l.id===state.selected);$('#opacitySlider').disabled=!selected;$('#opacitySlider').value=Math.round((selected?.opacity??1)*100);$('#opacityValue').textContent=$('#opacitySlider').value+'%';$('#deleteLayer').disabled=!selected;}
+function refreshLayers(){if(typeof scene?.getLayers!=='function')return;const layers=scene.getLayers()||[];if(!layers.some(l=>l.id===state.selected))state.selected=layers.at(-1)?.id??null;$('#layerCount').textContent=layers.length;$('#layerList').innerHTML=layers.length?layers.slice().reverse().map(l=>`<div class="layer-item ${l.id===state.selected?'selected':''}" data-layer="${escapeHTML(l.id)}"><button class="layer-eye" data-eye="${escapeHTML(l.id)}" title="切换图层显隐">${I(l.visible===false?'eyeOff':'eye',15)}</button><button type="button" class="layer-thumb ${l.thumbnail?'has-image':''}" data-layer-preview="${escapeHTML(l.id)}" title="点击放大查看映射内容">${l.thumbnail?`<img src="${l.thumbnail}" alt="${escapeHTML(l.name||'贴图图层')}">`:I(l.channel==='normal'?'layers':l.channel==='emissive'?'wand':'image',16)}</button><div class="layer-copy"><strong>${escapeHTML(l.name||'贴图图层')}</strong><span>${l.channel==='normal'?'法线':l.channel==='emissive'?'自发光':'基础颜色'} · ${Math.round((l.opacity??1)*100)}%</span></div></div>`).join(''):'<div class="empty-layers">投射或替换贴图后，图层会出现在这里。</div>';$$('[data-layer]').forEach(el=>{const layer=layers.find(l=>String(l.id)===el.dataset.layer);el.onclick=e=>{if(e.target.closest('[data-eye],[data-layer-preview]'))return;state.selected=layer.id;refreshLayers()};el.querySelector('[data-eye]').onclick=async()=>{await callScene('setLayer',layer.id,{visible:layer.visible===false});refreshLayers()};el.querySelector('[data-layer-preview]').onclick=()=>{const preview=scene.getLayerPreview?.(layer.id,{size:1024});if(!preview)return;const chText=layer.channel==='normal'?'法线':layer.channel==='emissive'?'自发光':'基础颜色';openLightbox({kicker:`图层映射预览 · ${chText}`,title:preview.name,src:preview.sourceUrl,uvSrc:preview.uvUrl,defaultTab:'uv',meta:preview.hasSource?'可点击右上角切换对比「投射源图」与「UV 映射结果」':'当前显示该图层全部材质合并后的 UV 映射结果'});};});const selected=layers.find(l=>l.id===state.selected);$('#opacitySlider').disabled=!selected;$('#opacitySlider').value=Math.round((selected?.opacity??1)*100);$('#opacityValue').textContent=$('#opacitySlider').value+'%';$('#deleteLayer').disabled=!selected;if(typeof syncLayerNormalInspector==='function')syncLayerNormalInspector();}
 function activateWithin(selector,button){$$(selector).forEach(b=>b.classList.toggle('active',b===button));}
 $$('[data-channel]').forEach(button=>button.onclick=async()=>{if(state.busy)return;const prev=state.channel;state.channel=button.dataset.channel;activateWithin('[data-channel]',button);
   state.webRelay=null;$('#webRelayModal')?.classList.remove('open');
-  if(state.channel==='roughness'||state.channel==='metalness'){enterOrmMode(state.channel);return;}if(prev==='roughness'||prev==='metalness')leaveOrmMode();callScene('unlockView');syncLock();$('#generateLabel').textContent=state.channel==='normal'?'生成当前视角法线':state.channel==='emissive'?'生成当前视角自发光':'生成当前视角贴图';$('#channelLabel').textContent=state.channel==='normal'?'法线贴图':state.channel==='emissive'?'自发光':'基础颜色';$('#emissiveRow').hidden=state.channel!=='emissive';$('#normalSection').hidden=state.channel!=='normal';$('#normalSpaceRow').hidden=state.channel!=='normal';$('#projectionHint').textContent=state.channel==='normal'?'局部法线 PNG 可按当前视角投射，并转换方向后烘焙到 UV。已有 UV 法线可直接替换。':'只烘焙当前视角可见表面。转动模型后可继续投射。';const savedSource=state.sources[state.channel];state.source=savedSource;if(savedSource){await loadSource(savedSource.url,savedSource.name,savedSource.projectionSnapshot,savedSource.generation,{skipSave:true,silent:true,blobKey:savedSource.blobKey});}else{$('#sourcePreview').classList.remove('has-image');$('#sourcePreview').innerHTML='<button id="sourceEmptyAgain" type="button">上传 PNG / JPG</button>';$('#sourceEmptyAgain').onclick=()=>$('#textureInput').click();$('#sourceMeta').textContent='此通道尚未加载图片';$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');}updateButtons();scheduleDraftSave(400);});
+  leaveNormalBrush();
+  leaveNormalMaskBrush?.();
+  if(state.channel!=='normal')closeUvMaskSplit();
+  if(state.channel==='roughness'||state.channel==='metalness'){enterOrmMode(state.channel);return;}if(prev==='roughness'||prev==='metalness')leaveOrmMode();callScene('unlockView');syncLock();$('#generateLabel').textContent=state.channel==='normal'?'生成当前视角法线':state.channel==='emissive'?'生成当前视角自发光':'生成当前视角贴图';$('#channelLabel').textContent=state.channel==='normal'?'法线贴图':state.channel==='emissive'?'自发光':'基础颜色';$('#emissiveRow').hidden=state.channel!=='emissive';$('#normalSection').hidden=state.channel!=='normal';$('#normalSpaceRow').hidden=state.channel!=='normal';if(state.channel==='normal')syncNormalModeUI({rerenderRelay:false});$('#projectionHint').textContent=state.channel==='normal'?'局部高度/法线 PNG 可按当前视角投射，支持画笔涂选并用 RNM 叠回原法线。已有 UV 法线可直接替换。':'只烘焙当前视角可见表面。转动模型后可继续投射。';const savedSource=state.sources[state.channel];state.source=savedSource;if(savedSource){await loadSource(savedSource.url,savedSource.name,savedSource.projectionSnapshot,savedSource.generation,{skipSave:true,silent:true,blobKey:savedSource.blobKey});}else{$('#sourcePreview').classList.remove('has-image');$('#sourcePreview').innerHTML='<button id="sourceEmptyAgain" type="button">上传 PNG / JPG</button>';$('#sourceEmptyAgain').onclick=()=>$('#textureInput').click();$('#sourceMeta').textContent='此通道尚未加载图片';$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');}updateButtons();scheduleDraftSave(400);});
 $$('[data-generation]').forEach(button=>button.onclick=()=>{state.mode=button.dataset.generation;activateWithin('[data-generation]',button);$('#generationHint').hidden=state.mode==='edits';$('#generationHint').textContent='不使用模型视角，只按补充要求生成；结果通常无法对齐模型。';scheduleDraftSave(400);});
 $('#resolutionSelect').onchange=e=>{const size=Number(e.target.value),limits=scene.getGpuLimits?.(),max=limits&&Math.min(limits.maxTextureSize,limits.maxRenderbufferSize,limits.maxViewport);if(max&&size>max){e.target.value=String(state.size);return toast(`当前显卡最大支持 ${max}×${max}，不能使用 ${size}。`,true);}state.size=size;$('#canvasSize').textContent=`${state.size} × ${state.size}`;updateMemoryNote();updateSizeFacts();if(size>=8192)toast('已切换到 8K UV。生成图片仍是服务商返回的实际尺寸，8K 只提高烘焙和导出精度。');scheduleDraftSave(400);};
 $('#apiSettings').onclick=openAPI;$('#closeApi').onclick=()=>$('#apiModal').classList.remove('open');$('#saveApi').onclick=async()=>{const baseUrl=$('#apiBase').value.trim(),apiKey=$('#apiKey').value.trim();try{const url=new URL(baseUrl);if(!['http:','https:'].includes(url.protocol))throw Error();}catch{return toast('请填写完整的 http 或 https 接口地址。',true)}
   if(!apiKey)return toast('请粘贴 API 密钥。',true);$('#saveApi').disabled=true;
   try{const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseUrl,apiKey})});const j=await r.json();if(!r.ok)throw Error(j.error||'保存失败');$('#apiKey').value='';applyServerConfig(j);$('#apiModal').classList.remove('open');await refreshModels();toast('密钥已保存到本机，已连接接口。');}
   catch(e){toast(e.message,true);}finally{$('#saveApi').disabled=false;}};
-$('#clearApi').onclick=async()=>{if(!confirm('清除这台电脑上保存的密钥？'))return;await fetch('/api/config',{method:'DELETE'});applyServerConfig({configured:false});toast('已清除本机保存的密钥。');};
+$('#clearApi').onclick=async()=>{if(!confirm(t('清除这台电脑上保存的密钥？')))return;await fetch('/api/config',{method:'DELETE'});applyServerConfig({configured:false});toast('已清除本机保存的密钥。');};
 $('#clearPrompt').onclick=()=>{$('#promptInput').value='';$('#promptInput').focus();scheduleDraftSave(400);};
 $('#promptInput').addEventListener('input',()=>scheduleDraftSave(900));
 $('#apiSize').addEventListener('change',()=>scheduleDraftSave(400));
@@ -593,15 +626,16 @@ function renderReferences(){
   $('#refActiveLabel').textContent=`#${activeIdx+1} ${activeRoleLabel}`;
   $('#refModeAll').classList.toggle('active',!state.refOnlyActive);
   $('#refModeOnly').classList.toggle('active',state.refOnlyActive);
-  $('#refActiveHint').textContent=state.refOnlyActive
+  const refHintText=state.refOnlyActive
     ?`仅看此图：当前仅发送 #${activeIdx+1}（${activeRoleLabel}）给 AI，其余暂不发送`
-    :(count>1?`主看此图：以 #${activeIdx+1}（${activeRoleLabel}）为主参考，同时综合其余 ${count-1} 张`:'点选缩略图可切换主参考图（点击右下角可放大全图）');
+    :(count>1?`主看此图：以 #${activeIdx+1}（${activeRoleLabel}）为主，同时综合其余 ${count-1} 张`:'点选缩略图切换主参考（悬浮右下角放大全图）');
+  $('#refActiveHint').textContent=refHintText;
+  $('#refActiveHint').title=refHintText;
   const cards=list.map((item,idx)=>{
     const isActive=item.id===active.id;
-    return `<div class="ref-card${isActive?' active':''}" data-ref-id="${escapeHTML(item.id)}"><div class="ref-thumb" data-ref-select="${escapeHTML(item.id)}" title="点击设为当前主参考图"><img src="${item.dataUrl}" alt="${escapeHTML(item.name||`参考图 ${idx+1}`)}"><span class="ref-idx">${isActive?`★ #${idx+1} 主参考`:`#${idx+1}`}</span><button type="button" class="ref-del" data-ref-del="${escapeHTML(item.id)}" title="移除这张参考图">×</button><button type="button" class="ref-zoom" data-ref-zoom="${escapeHTML(item.id)}" title="放大查看全图">放大</button></div><select class="ref-role" data-ref-role="${escapeHTML(item.id)}" aria-label="第 ${idx+1} 张参考图用途">${REF_ROLES.map(([val,label])=>`<option value="${val}" ${item.role===val?'selected':''}>${label}</option>`).join('')}</select></div>`;
+    return `<div class="ref-card${isActive?' active':''}" data-ref-id="${escapeHTML(item.id)}"><div class="ref-thumb" data-ref-select="${escapeHTML(item.id)}" title="点击设为当前主参考图"><img src="${item.dataUrl}" alt="${escapeHTML(item.name||`参考图 ${idx+1}`)}"><span class="ref-idx">${isActive?`★${idx+1}`:`#${idx+1}`}</span><button type="button" class="ref-del" data-ref-del="${escapeHTML(item.id)}" title="移除这张参考图">×</button><button type="button" class="ref-zoom" data-ref-zoom="${escapeHTML(item.id)}" title="放大查看全图">放大</button></div><select class="ref-role" data-ref-role="${escapeHTML(item.id)}" aria-label="第 ${idx+1} 张参考图用途">${REF_ROLES.map(([val,label])=>`<option value="${val}" ${item.role===val?'selected':''}>${label}</option>`).join('')}</select></div>`;
   }).join('');
-  const addTile=count<MAX_REFERENCES?`<button type="button" class="ref-add-tile" id="refTileAdd" title="继续添加参考图片">${I('plus',16)}<span>继续添加</span></button>`:'';
-  $('#refPreview').innerHTML=cards+addTile;
+  $('#refPreview').innerHTML=cards;
   $$('[data-ref-select]').forEach(el=>el.onclick=e=>{
     if(e.target.closest('[data-ref-del],[data-ref-zoom]'))return;
     state.activeRefId=el.dataset.refSelect;
@@ -622,7 +656,6 @@ function renderReferences(){
     const item=state.references.find(x=>x.id===sel.dataset.refRole);
     if(item){item.role=sel.value;if(item.id===state.activeRefId)renderReferences();else scheduleDraftSave(400);}
   });
-  const tileAdd=$('#refTileAdd');if(tileAdd)tileAdd.onclick=()=>$('#refInput').click();
   if(!draftState.restoring&&!bootPending)scheduleDraftSave(400);
 }
 async function addReferenceFiles(fileList){
@@ -651,18 +684,46 @@ for(const zone of [$('#refDrop'),$('#refPreview')]){
   zone.ondrop=async e=>{e.preventDefault();zone.classList.remove('dragging');try{if(e.dataTransfer?.files?.length)await addReferenceFiles(e.dataTransfer.files);}catch(err){toast(err.message,true);}};
 }
 
-$('#uploadTexture').onclick=()=>$('#textureInput').click();$('#sourceEmpty').onclick=()=>$('#textureInput').click();$('#textureInput').onchange=e=>{const file=e.target.files?.[0];if(file)runTask('正在加载图片…',async()=>loadSource(await readDataURL(file),file.name));};
+function loadUploadedTextureFile(file){
+  if(!file)return;
+  runTask('正在加载图片…',async()=>{
+    const dataUrl=await readDataURL(file);
+    if(state.channel==='normal'&&state.normalMode==='height'&&!(await looksLikeTangentNormalUrl(dataUrl))){
+      const snap=scene?.isViewLocked?.()?(state.webRelay?.snapshot||state.source?.projectionSnapshot||null):null;
+      const matted=await prepareHeightNormal(dataUrl,snap,{closeup:!!$('#closeupToggle')?.checked});
+      const generation={
+        model:`本地高度图（${file.name}）`,
+        requestedSize:'—（上传高度图）',
+        timing:null,
+        matte:matted.matte,
+        align:matted.align,
+        original:matted.original,
+        alignedHeightUrl:matted.alignedHeightUrl,
+        heightMaskUrl:matted.heightMaskUrl,
+        isHeightMap:true,
+        normalDetail:true,
+      };
+      await loadSource(matted.image,`${file.name} · 多频法线`,snap,generation);
+      $('#normalSpace').value='tangent';
+      $('#normalBlend').checked=true;
+      toast('已将上传高度图合成为切线空间多频法线，可调节右侧滑块实时微调或用画笔局部投射。');
+      return;
+    }
+    await loadSource(dataUrl,file.name);
+  });
+}
+$('#uploadTexture').onclick=()=>$('#textureInput').click();$('#sourceEmpty').onclick=()=>$('#textureInput').click();$('#textureInput').onchange=e=>{const file=e.target.files?.[0];e.target.value='';loadUploadedTextureFile(file);};
 $('#sourcePreview').onclick=e=>{if(state.source?.url&&!e.target.closest('button'))openLightbox({kicker:'待投射图片 · 完整视图',title:state.source.name,src:state.source.url,meta:`实际分辨率：${state.source.width} × ${state.source.height} px`});};
-$('#sourcePreview').ondragover=e=>{e.preventDefault();e.currentTarget.classList.add('dragging');};$('#sourcePreview').ondragleave=e=>{const box=e.currentTarget;if(e.target===box||!box.contains(e.relatedTarget))box.classList.remove('dragging');};$('#sourcePreview').ondrop=e=>{e.preventDefault();e.currentTarget.classList.remove('dragging');const file=e.dataTransfer.files[0];if(file)runTask('正在加载图片…',async()=>loadSource(await readDataURL(file),file.name));};
+$('#sourcePreview').ondragover=e=>{e.preventDefault();e.currentTarget.classList.add('dragging');};$('#sourcePreview').ondragleave=e=>{const box=e.currentTarget;if(e.target===box||!box.contains(e.relatedTarget))box.classList.remove('dragging');};$('#sourcePreview').ondrop=e=>{e.preventDefault();e.currentTarget.classList.remove('dragging');loadUploadedTextureFile(e.dataTransfer.files[0]);};
 $('#modelInput').onchange=e=>{if(state.busy)return;const file=e.target.files?.[0];if(!file)return;if(file.size>500*1024*1024)return toast('模型超过 500 MB，请先简化后再导入。',true);runTask('正在导入模型…',async()=>{
   clearTimeout(draftTimer);draftTimer=null;
   if(state.modelLoaded&&hasWorkspaceContent())await saveDraftNow();
   if(await callScene('loadFile',file)!==false){
     currentProjectId=crypto.randomUUID();
     currentProjectTitle=file.name.replace(/\.[^.]+$/,'');
-    restoredPartKeys.clear();state.sources={color:null,normal:null,emissive:null};discardSource({skipSave:true});
+    restoredPartKeys.clear();state.sources={color:null,normal:null,emissive:null};leaveNormalBrush();leaveNormalMaskBrush?.();discardSource({skipSave:true});
     state.modelLoaded=true;state.multi=null;renderFaceGrid();setCompare(false);setWireframe(false);updateMeshStats();sessionGuard.reset();
-    $('#orientBox').hidden=false;renderAssembly();$('#projectName').textContent=currentProjectTitle;$('#modelLabel').textContent=file.name;state.selected=null;
+    $('#orientBox').hidden=false;renderAssembly();$('#projectName').setAttribute('data-no-i18n','1');$('#projectName').textContent=currentProjectTitle;$('#modelLabel').setAttribute('data-no-i18n','1');$('#modelLabel').textContent=file.name;state.selected=null;
     toast('模型已导入。');scheduleDraftSave(250);
   }
 });};
@@ -710,26 +771,28 @@ $$('#asmSockets [data-socket]').forEach(btn=>btn.onclick=()=>{if(!selectedAssemb
 $('#asmSnapTop').onclick=()=>{if(!selectedAssemblyId)return;scene.snapAssemblyToTop(selectedAssemblyId);syncAssemblySliders();sessionGuard.markDirty();scheduleDraftSave(400);toast('已贴齐主模型顶部，可继续微调比例和位置。');};
 $('#asmMirror').onclick=()=>{if(!selectedAssemblyId)return;try{const id=scene.mirrorAssemblyPart(selectedAssemblyId);if(id){selectedAssemblyId=id;renderAssembly();renderParts();sessionGuard.markDirty();scheduleDraftSave(400);}}catch(e){toast(e.message,true);}};
 $('#asmResetPos').onclick=()=>{if(!selectedAssemblyId)return;scene.setAssemblyTransform(selectedAssemblyId,{scale:1,scaleZ:1,trimBottom:0,x:0,y:1.35,z:0,rotX:0,rotY:0,rotZ:0});syncAssemblySliders();sessionGuard.markDirty();scheduleDraftSave(400);};
-$('#assemblyRemove').onclick=()=>{if(!selectedAssemblyId||!confirm('移除当前选中的拼装部件？'))return;scene.removeAssemblyPart(selectedAssemblyId);selectedAssemblyId=null;renderAssembly();renderParts();updateMeshStats();sessionGuard.markDirty();scheduleDraftSave(400);toast('已移除该拼装部件。');};
-$('#generateBtn').onclick=()=>{if(state.busy)return;if(!state.modelLoaded)return toast('请先导入模型。',true);if(!state.useServerConfig){openAPI();return toast('请先在「接口设置」里保存你的 API 密钥。');}const extra=$('#promptInput').value.trim();if(state.mode==='edits'&&state.channel==='color'&&!hasReferences())return toast('请先上传至少一张参考图片。',true);if(state.mode==='generations'&&!extra)return toast('纯文字生成需要填写补充要求。',true);state.webRelay=null;$('#webRelayModal')?.classList.remove('open');const closeup=$('#closeupToggle').checked,activeRefs=state.mode==='edits'?resolveRefsForView():[],prompt=state.mode==='edits'?buildGenerationPrompt({channel:state.channel,extra,closeup,references:activeRefs,primaryIndex:0}):extra;runTask('正在调用图片 API…',async()=>{const requestedChannel=state.channel;const body={...state.api,model:$('#modelSelect').value==='__custom'?$('#customModel').value.trim():$('#modelSelect').value,useServerConfig:state.useServerConfig,prompt,size:$('#apiSize').value.trim()||'auto',mode:state.mode};if(!body.model)throw Error('请先选择或输入图片模型。');let projectionSnapshot=null;
+$('#assemblyRemove').onclick=()=>{if(!selectedAssemblyId||!confirm(t('移除当前选中的拼装部件？')))return;scene.removeAssemblyPart(selectedAssemblyId);selectedAssemblyId=null;renderAssembly();renderParts();updateMeshStats();sessionGuard.markDirty();scheduleDraftSave(400);toast('已移除该拼装部件。');};
+const isFromColorHeight=(channel=state.channel)=>channel==='normal'&&state.normalMode==='height'&&!!$('#normalFromColorOnly')?.checked;
+$('#generateBtn').onclick=()=>{if(state.busy)return;if(!state.modelLoaded)return toast('请先导入模型。',true);if(!state.useServerConfig){openAPI();return toast('请先在「接口设置」里保存你的 API 密钥。');}const extra=$('#promptInput').value.trim();if(state.mode==='edits'&&state.channel==='color'&&!hasReferences())return toast('请先上传至少一张参考图片。',true);if(state.mode==='generations'&&!extra)return toast('纯文字生成需要填写补充要求。',true);state.webRelay=null;$('#webRelayModal')?.classList.remove('open');const closeup=$('#closeupToggle').checked,fromColorMap=isFromColorHeight(state.channel),activeRefs=state.mode==='edits'&&!fromColorMap?resolveRefsForView():[],prompt=state.mode==='edits'?buildGenerationPrompt({channel:state.channel,normalMode:state.normalMode,extra,closeup,references:activeRefs,primaryIndex:0,fromColorMap}):extra;runTask('正在调用图片 API…',async()=>{const requestedChannel=state.channel;const body={...state.api,model:$('#modelSelect').value==='__custom'?$('#customModel').value.trim():$('#modelSelect').value,useServerConfig:state.useServerConfig,prompt,size:$('#apiSize').value.trim()||'auto',mode:state.mode};if(!body.model)throw Error('请先选择或输入图片模型。');let projectionSnapshot=null;
   // Freeze + snapshot happen synchronously in the click: no inertia frame can slip in between.
-  if(state.mode==='edits'){callScene('unlockView');projectionSnapshot=await callScene('captureForGeneration');if(closeup)projectionSnapshot.edgeFeather=.12;callScene('lockView',projectionSnapshot);syncLock();body.image=projectionSnapshot.image;Object.assign(body,buildRefRequest(activeRefs));}
+  if(state.mode==='edits'){callScene('unlockView');projectionSnapshot=await callScene('captureForGeneration');if(closeup)projectionSnapshot.edgeFeather=.12;callScene('lockView',projectionSnapshot);syncLock();body.image=(requestedChannel==='normal'&&state.normalMode==='height'&&projectionSnapshot.mask)?projectionSnapshot.mask:projectionSnapshot.image;Object.assign(body,buildRefRequest(activeRefs));}
   const controller=new AbortController();state.abort=controller;const started=performance.now();$('#cancelGenerate').hidden=false;
   const tickTimer=()=>{const sec=(performance.now()-started)/1000;$('#generateLabel').textContent=`生成中 ${sec.toFixed(0)} 秒…`;status(`正在调用 ${body.model} · ${sec.toFixed(0)} 秒`);};tickTimer();state.timer=setInterval(tickTimer,250);
   try{const response=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});const result=await response.json();if(!response.ok)throw Error(result.error?.message||result.error||`接口请求失败（${response.status}）`);if(!result.image)throw Error('接口没有返回可用图片。');
     const generation={model:body.model,requestedSize:result.requestedSize||body.size,timing:{...(result.timing||{}),totalMs:Math.round(performance.now()-started)}};
     if(state.channel!==requestedChannel)throw Error('生成期间切换了通道，结果已丢弃。');
-    const matted=requestedChannel==='normal'?await prepareNormal(result.image,projectionSnapshot):await autoMatte(result.image,projectionSnapshot,requestedChannel,{closeup});generation.matte=matted.matte;generation.align=matted.align;generation.original=matted.original;generation.normalDetail=!!matted.detail;
+    const matted=requestedChannel==='normal'?await prepareNormal(result.image,projectionSnapshot,{closeup}):await autoMatte(result.image,projectionSnapshot,requestedChannel,{closeup});
+    Object.assign(generation,{matte:matted.matte,align:matted.align,original:matted.original,normalDetail:!!matted.detail,alignedHeightUrl:matted.alignedHeightUrl||null,heightMaskUrl:matted.heightMaskUrl||null,isHeightMap:!!matted.isHeightMap});
     const seq=++state.projSeq;
-    const shotName=closeup?`局部细节 #${seq}`:(requestedChannel==='normal'?`当前视角法线 #${seq}`:requestedChannel==='emissive'?`当前视角自发光 #${seq}`:`当前视角颜色 #${seq}`);
-    await loadSource(matted.image,shotName,projectionSnapshot,generation);for(const id of ['offsetX','offsetY','rotation'])$(`#${id}Slider`).value=0;$('#scaleSlider').value=100;for(const [k,v] of [['scale','100%'],['offsetX','0%'],['offsetY','0%'],['rotation','0°']])$(`#${k}Value`).textContent=v;updateOverlay();if(state.channel==='normal'&&projectionSnapshot)$('#normalSpace').value=matted.space||'view';
+    const shotName=closeup?`局部细节 #${seq}`:(requestedChannel==='normal'?(matted.isHeightMap?`高度多频法线 #${seq}`:`当前视角法线 #${seq}`):requestedChannel==='emissive'?`当前视角自发光 #${seq}`:`当前视角颜色 #${seq}`);
+    await loadSource(matted.image,shotName,projectionSnapshot,generation);for(const id of ['offsetX','offsetY','rotation'])$(`#${id}Slider`).value=0;$('#scaleSlider').value=100;for(const [k,v] of [['scale','100%'],['offsetX','0%'],['offsetY','0%'],['rotation','0°']])$(`#${k}Value`).textContent=v;updateOverlay();if(state.channel==='normal'&&projectionSnapshot){$('#normalSpace').value=matted.space||'view';if(matted.isHeightMap)$('#normalBlend').checked=true;}
     const w=state.source.width;toast(`${body.model} 用时 ${(generation.timing.totalMs/1000).toFixed(1)} 秒，实际 ${w}×${state.source.height}${generation.requestedSize!==`${w}x${state.source.height}`&&/x/.test(generation.requestedSize)?`（请求 ${generation.requestedSize}）`:''}。视角已锁定，确认对齐后点击投射。`,generation.requestedSize!==`${w}x${state.source.height}`&&/x/.test(generation.requestedSize));
   }catch(error){if(!state.source?.projectionSnapshot||state.source.projectionSnapshot!==projectionSnapshot)callScene('unlockView');throw error;}
   finally{clearInterval(state.timer);state.abort=null;$('#cancelGenerate').hidden=true;$('#generateLabel').textContent=state.channel==='normal'?'生成当前视角法线':state.channel==='emissive'?'生成当前视角自发光':'生成当前视角贴图';}});};
 $('#closeupToggle').onchange=e=>{$('#closeupNote').hidden=!e.target.checked;$('#generateLabel').textContent=e.target.checked?'生成局部细节':(state.channel==='normal'?'生成当前视角法线':state.channel==='emissive'?'生成当前视角自发光':'生成当前视角贴图');scheduleDraftSave(400);};
 $('#cancelGenerate').onclick=()=>state.abort?.abort();
 function discardSource({skipSave=false}={}){state.webRelay=null;$('#webRelayModal')?.classList.remove('open');callScene('unlockView');state.source=null;state.sources[state.channel]=null;$('#sourcePreview').classList.remove('has-image');$('#sourcePreview').innerHTML='<button id="sourceEmptyAgain" type="button">上传 PNG / JPG</button>';$('#sourceEmptyAgain').onclick=()=>$('#textureInput').click();$('#sourceMeta').textContent='尚未加载图片';$('#downloadSource').disabled=true;$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');syncLock();updateSizeFacts();updateButtons();if(!skipSave&&!draftState.restoring)scheduleDraftSave(400);}
-$('#unlockView').onclick=$('#discardBtn').onclick=()=>{if(state.busy)return;if(state.webRelay&&!state.webRelay.applied&&!state.source){clearWebRelay({unlock:true});toast('已放弃网页接力，视角已解锁。');return;}if(state.source?.generation&&!confirm('放弃这张生成结果？放弃后需要重新生成。'))return;discardSource();toast('已放弃，视角可以自由转动了。');};
+$('#unlockView').onclick=$('#discardBtn').onclick=()=>{if(state.busy)return;if(state.webRelay&&!state.webRelay.applied&&!state.source){clearWebRelay({unlock:true});toast('已放弃网页接力，视角已解锁。');return;}if(state.source?.generation&&!confirm(t('放弃这张生成结果？放弃后需要重新生成。')))return;discardSource();toast('已放弃，视角可以自由转动了。');};
 $('#bannerProject').onclick=()=>$('#projectBtn').click();
 
 // ── 免 API 网页接力（单视角复制基准图/主参考/提示词 → ChatGPT / Gemini 生图 → 粘贴抠底投射） ──
@@ -743,12 +806,16 @@ function clearWebRelay({unlock=false}={}){
 function refreshWebRelayData(){
   const relay=state.webRelay;
   if(!relay||relay.applied)return;
-  const activeRefs=resolveRefsForView();
+  const fromColorMap=isFromColorHeight(relay.channel);
+  const activeRefs=fromColorMap?[]:resolveRefsForView();
   const extra=$('#promptInput')?.value?.trim()||'';
   const closeup=!!$('#closeupToggle')?.checked;
-  const useTransparent=relay.channel==='color'&&!!relay.snapshot?.mask;
+  const isHeightRelay=relay.channel==='normal'&&state.normalMode==='height';
+  const useTransparent=(relay.channel==='color'||isHeightRelay)&&!!relay.snapshot?.mask;
+  relay.normalMode=state.normalMode;
+  relay.fromColorMap=fromColorMap;
   relay.references=activeRefs;
-  relay.refOnlyActive=!!state.refOnlyActive;
+  relay.refOnlyActive=!fromColorMap&&!!state.refOnlyActive;
   relay.extra=extra;
   relay.closeup=closeup;
   relay.items=buildWebRelayItems({
@@ -756,14 +823,17 @@ function refreshWebRelayData(){
     transparentViewport:useTransparent,
     references:activeRefs,
     roleMap:REF_ROLE_MAP,
+    fromColorMap,
   });
   relay.prompt=buildWebRelayPrompt({
     channel:relay.channel,
+    normalMode:state.normalMode,
     extra,
     closeup,
     references:activeRefs,
     primaryIndex:0,
-    refOnlyActive:!!state.refOnlyActive,
+    refOnlyActive:!fromColorMap&&!!state.refOnlyActive,
+    fromColorMap,
   });
 }
 
@@ -771,10 +841,26 @@ function renderWebRelayModal(){
   const relay=state.webRelay;
   if(!relay)return;
   refreshWebRelayData();
-  const chName=relay.channel==='normal'?'法线':relay.channel==='emissive'?'自发光':'基础颜色';
+  const isNormal=relay.channel==='normal';
+  const isHeight=isNormal&&state.normalMode==='height';
+  const relayBar=$('#relayNormalModeBar');
+  if(relayBar){
+    relayBar.hidden=!isNormal;
+    $('#relayNormalHeightBtn')?.classList.toggle('active',isHeight);
+    $('#relayNormalRgbBtn')?.classList.toggle('active',!isHeight);
+  }
+  const chName=isNormal?(isHeight?'法线 · 黑白高度图':'法线 · RGB法线'):relay.channel==='emissive'?'自发光':'基础颜色';
   $('#relayStatusMeta').textContent=`通道：${chName}${relay.closeup?' · 局部放大':''} · 1536×1536 视角已锁定`;
+  const postHint=$('#relayPostHint');
+  if(postHint){
+    postHint.textContent=isHeight
+      ?'回图后会自动识别原生透明 PNG，按 3D 轮廓对齐并合成为切线空间多频法线；可在右侧调各频段强弱或用画笔仅刷雕刻区，投射时自动 RNM 叠回原法线。'
+      :'回图后会自动识别原生透明 PNG（不破坏模型暗部与孔洞），并自动与 3D 锁定轮廓精对齐后再去光影。';
+  }
   const activeRef=relay.references?.[0]||null;
-  if(activeRef){
+  if(relay.fromColorMap){
+    $('#relayRefNotice').textContent='已启用「基于当前已上色贴图生成」：仅发送图 1 已上色透明底视角图转语义高度图，不发送概念参考图防止带偏。';
+  }else if(activeRef){
     const roleText=REF_ROLE_MAP[activeRef.role]||'通用';
     $('#relayRefNotice').textContent=relay.refOnlyActive
       ?`仅看此图模式：当前只发送主参考「${activeRef.name||'参考图'}（${roleText}）」`
@@ -861,7 +947,7 @@ async function applyWebRelayImage(dataUrl,fileName='网页接力回图'){
     const requestedChannel=relay.channel;
     if(state.channel!==requestedChannel)throw Error('接力期间切换了通道，请重新发起网页接力。');
     const matted=requestedChannel==='normal'
-      ?await prepareNormal(dataUrl,relay.snapshot)
+      ?await prepareNormal(dataUrl,relay.snapshot,{closeup:!!relay.closeup})
       :await autoMatte(dataUrl,relay.snapshot,requestedChannel,{closeup:!!relay.closeup});
     const generation={
       model:`网页接力（${fileName}）`,
@@ -870,12 +956,15 @@ async function applyWebRelayImage(dataUrl,fileName='网页接力回图'){
       matte:matted.matte,
       align:matted.align,
       original:matted.original,
+      alignedHeightUrl:matted.alignedHeightUrl||null,
+      heightMaskUrl:matted.heightMaskUrl||null,
+      isHeightMap:!!matted.isHeightMap,
       normalDetail:!!matted.detail,
     };
     const seq=++state.projSeq;
     const shotName=relay.closeup
       ?`接力局部细节 #${seq}`
-      :(requestedChannel==='normal'?`接力视角法线 #${seq}`:requestedChannel==='emissive'?`接力视角自发光 #${seq}`:`接力视角颜色 #${seq}`);
+      :(requestedChannel==='normal'?(matted.isHeightMap?`接力高度法线 #${seq}`:`接力视角法线 #${seq}`):requestedChannel==='emissive'?`接力视角自发光 #${seq}`:`接力视角颜色 #${seq}`);
     relay.applied=true;
     $('#webRelayModal').classList.remove('open');
     await loadSource(matted.image,shotName,relay.snapshot,generation);
@@ -883,13 +972,17 @@ async function applyWebRelayImage(dataUrl,fileName='网页接力回图'){
     $('#scaleSlider').value=100;
     for(const [k,v] of [['scale','100%'],['offsetX','0%'],['offsetY','0%'],['rotation','0°']])$(`#${k}Value`).textContent=v;
     updateOverlay();
-    if(requestedChannel==='normal')$('#normalSpace').value=matted.space||'view';
+    if(requestedChannel==='normal'){
+      $('#normalSpace').value=matted.space||'view';
+      if(matted.isHeightMap)$('#normalBlend').checked=true;
+    }
     showTab('project');
     const w=state.source.width, h=state.source.height;
     const ratioWarn=aspectDiff>0.08?'（回图非 1:1，可在右侧精细对齐调缩放偏移后再投射）':'';
     const matteNote=matted.matte?(matted.matte.nativeAlpha?` · 透明 PNG (${(matted.matte.removed*100).toFixed(0)}% 透明)`:` · 已抠底 ${(matted.matte.removed*100).toFixed(0)}%`):'';
     const alignNote=matted.align?.applied?` · 自动轮廓对齐 ${Math.round(matted.align.beforeIoU*100)}%→${Math.round(matted.align.afterIoU*100)}%`:'';
-    toast(`已载入网页接力回图 ${w}×${h}${matteNote}${alignNote}。确认对齐后点「投射并烘焙到 UV」，或开启只投射一部分画笔。${ratioWarn}`,aspectDiff>0.08);
+    const heightNote=matted.isHeightMap?'（已转多频切线法线，可用右侧滑块实时微调）':'';
+    toast(`已载入网页接力回图 ${w}×${h}${matteNote}${alignNote}${heightNote}。确认对齐后点「投射并烘焙到 UV」，或开启只投射一部分画笔。${ratioWarn}`,aspectDiff>0.08);
   });
 }
 
@@ -955,11 +1048,34 @@ window.addEventListener('paste',async e=>{
 });
 
 // One line that always says what to do next, so the panel order never has to be guessed.
-function updateStepHint(){const hint=$('#stepHint');let text='';if(state.busy)text='';else if(!state.modelLoaded)text='① 先在左侧导入带 UV 的 GLB / OBJ';else if(state.webRelay&&!state.webRelay.applied&&scene?.isViewLocked?.())text='📋 接力视角已锁定：去 ChatGPT / Gemini 生图后直接按 Cmd/Ctrl + V 粘贴回来';else if(scene?.isViewLocked?.())text='';else if(state.source)text='③ 已有待投射图片：点右侧「投射并烘焙到 UV」，或点「放弃」';else if(state.multi&&Object.values(state.multi.views).some(v=>v.status==='done'))text='转动检查；哪一面不满意，就在左侧六面格子里点 ↻ 重新生成';else if(state.mode==='edits'&&!hasReferences()&&state.channel==='color')text='② 上传至少一张参考图片（可多角度多图）';else text=state.multi?`要补某个角度：转过去，点「生成当前视角${state.channel==='normal'?'法线':'贴图'}」`:`② 点左侧「一键生成 6 面并投射」`;hint.textContent=text;hint.hidden=!text;}
+function updateStepHint(){const hint=$('#stepHint');let text='';if(state.busy)text='';else if(!state.modelLoaded)text='① 先在左侧导入带 UV 的 GLB / OBJ';else if(state.webRelay&&!state.webRelay.applied&&scene?.isViewLocked?.())text='📋 接力视角已锁定：去 ChatGPT / Gemini 生图后直接按 Cmd/Ctrl + V 粘贴回来';else if(scene?.isViewLocked?.())text='';else if(state.source&&!state.source.projected)text='③ 已有待投射图片：点右侧「投射并烘焙到 UV」，或点「放弃」';else if(state.multi&&Object.values(state.multi.views).some(v=>v.status==='done'))text='转动检查；哪一面不满意，就在左侧六面格子里点 ↻ 重新生成';else if(state.source?.projected||(scene?.getLayers?.()||[]).length>0)text='';else if(state.mode==='edits'&&!hasReferences()&&state.channel==='color')text='② 上传至少一张参考图片（可多角度多图）';else text=state.multi?`要补某个角度：转过去，点「生成当前视角${state.channel==='normal'?'法线':'贴图'}」`:`② 点左侧「一键生成 6 面并投射」`;hint.textContent=text;hint.hidden=!text;}
 setInterval(updateStepHint,400);
 $('#projectBtn').onclick=()=>($('.fine-tune').open=false)||runTask(`正在烘焙 ${state.size}×${state.size} UV 贴图…`,async()=>{const t0=performance.now();
   // A painted mask restricts the bake to the brushed area; unpainted texels keep what is already there.
-  const masked=brush&&brush.isActive();if(masked){if(brush.coverage()<.002)throw Error('还没有涂选任何区域：用画笔在视口里涂上要投射的地方。');await callScene('setTexture',await brush.apply(state.source.url),{channel:state.channel,name:state.source.name+' · 涂选'});}await callScene('project',{projectionSnapshot:state.source?.projectionSnapshot,size:state.size,channel:state.channel,scale:Number($('#scaleSlider').value)/100,offsetX:Number($('#offsetXSlider').value)/100,offsetY:Number($('#offsetYSlider').value)/100,rotation:Number($('#rotationSlider').value),normalSpace:$('#normalSpace').value,normalBlend:$('#normalBlend').checked,flipY:$('#normalFlip').checked});callScene('unlockView');syncLock();if(state.source)state.source.projectionSnapshot=null;$('#sourceMeta').textContent=`${state.source?.name||''} · 已投射${masked?'（涂选部分）':''}`;resetBrush();$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');scheduleDraftSave(400);toast(`已烘焙 ${state.size}×${state.size}，用时 ${((performance.now()-t0)/1000).toFixed(1)} 秒。视角已解锁，可转动检查。`);});
+  const isHeightMode=state.channel==='normal'&&state.normalMode==='height';
+  const masked=brush&&brush.isActive();
+  const syncNormal=state.channel==='color'&&!!$('#syncNormalOnProject')?.checked;
+  const sourceName=state.source?.name||'贴图', sourceUrl=state.source?.url;
+  const snap=state.source?.projectionSnapshot||null;
+  const projTransform={scale:Number($('#scaleSlider').value)/100,offsetX:Number($('#offsetXSlider').value)/100,offsetY:Number($('#offsetYSlider').value)/100,rotation:Number($('#rotationSlider').value)};
+  let bakedUrl=sourceUrl;
+  if(masked){if(brush.coverage()<.002)throw Error('还没有涂选任何区域：用画笔在视口里涂上要投射的地方。');bakedUrl=await brush.apply(sourceUrl);await callScene('setTexture',bakedUrl,{channel:state.channel,name:sourceName+' · 涂选'});}
+  const heightRecipe=isHeightMode&&state.source?.generation?.alignedHeightUrl
+    ?{kind:'projected-height',sourceUrl:state.source.generation.alignedHeightUrl,maskUrl:state.source.generation.heightMaskUrl||null,snapshot:snap,transform:{...projTransform},size:state.size,params:currentHeightOptions()}
+    :null;
+  await callScene('project',{projectionSnapshot:snap,size:state.size,channel:state.channel,...projTransform,normalSpace:isHeightMode?'tangent':$('#normalSpace').value,normalBlend:isHeightMode?true:$('#normalBlend').checked,flipY:isHeightMode?false:$('#normalFlip').checked,normalRecipe:heightRecipe});
+  let syncedNormalLayerId=null;
+  if(syncNormal&&bakedUrl){
+    status('正在同步生成颜色对齐多频法线…');
+    const preset=NORMAL_DETAIL_PRESETS[state.syncNormalPreset]||NORMAL_DETAIL_PRESETS.sculpt;
+    const alignedParams={...preset,preset:preset.id,strength:Number($('#syncNormalStrength')?.value)||preset.strength};
+    const aligned=await colorToAlignedMultiFreqNormal(bakedUrl,{maskUrl:snap?.mask||null,workSize:Math.min(4096,state.size),...alignedParams});
+    await callScene('setTexture',aligned.url,{channel:'normal',name:`${sourceName} · 对齐法线`});
+    syncedNormalLayerId=await callScene('project',{projectionSnapshot:snap,size:state.size,channel:'normal',...projTransform,normalSpace:'tangent',normalBlend:true,flipY:false,normalRecipe:{kind:'projected-color',preset:preset.id,sourceUrl:bakedUrl,maskUrl:snap?.mask||null,snapshot:snap,transform:{...projTransform},size:state.size,params:alignedParams}});
+    await callScene('setTexture',sourceUrl,{channel:'color',name:sourceName});
+  }
+  state.syncNormalLayerId=syncedNormalLayerId;
+  callScene('unlockView');syncLock();if(state.source){state.source.projectionSnapshot=null;state.source.projected=true;}$('#sourceMeta').textContent=`${sourceName} · 已投射${masked?'（涂选部分）':''}${syncNormal?' · 含对齐法线':''}`;resetBrush();$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');updateStepHint();updateButtons();scheduleDraftSave(400);toast(syncNormal?`已同步烘焙 ${state.size}×${state.size} 颜色 + 像素对齐细节法线（可在「微调对齐法线深浅 →」无损调深浅），用时 ${((performance.now()-t0)/1000).toFixed(1)} 秒。`:`已烘焙 ${state.size}×${state.size}，用时 ${((performance.now()-t0)/1000).toFixed(1)} 秒。视角已解锁，可转动检查。`);});
 $('#replaceUVBtn').onclick=()=>{if(state.channel==='normal'&&$('#normalSpace').value==='view')return toast('相机空间法线需要投射转换，请使用“投射并烘焙到 UV”。',true);return runTask('正在替换 UV 贴图…',async()=>{await callScene('applyUV',{channel:state.channel,size:state.size,flipY:$('#normalFlip').checked});discardSource();$('#projectionOverlay').classList.remove('visible');$('#overlayToggle').classList.remove('active');toast(state.channel==='normal'?'法线贴图已替换。':'基础颜色贴图已替换。');});};
 for(const [slider,output,suffix] of [['overlayOpacity','overlayOpacity','%'],['scale','scale','%'],['offsetX','offsetX','%'],['offsetY','offsetY','%'],['rotation','rotation','°']])$(`#${slider}Slider`).oninput=e=>{$(`#${output}Value`).textContent=e.target.value+suffix;updateOverlay();};
 $('#overlayToggle').onclick=()=>{if(!state.source)return toast('请先上传或生成一张图片。');const visible=$('#projectionOverlay').classList.toggle('visible');$('#overlayToggle').classList.toggle('active',visible);};
@@ -968,11 +1084,11 @@ function setCompare(on){const active=!!on&&state.modelLoaded;scene.setCompareOri
 $('#compareBtn').onclick=()=>{if(!state.modelLoaded)return toast('请先导入模型。');setCompare(!scene.isCompareOriginal?.());};
 function setWireframe(on){const active=!!on&&state.modelLoaded;scene.setWireframeOverlay?.(active);$('#wireframeBtn')?.classList.toggle('active',active);}
 $('#wireframeBtn').onclick=()=>{if(!state.modelLoaded)return toast('请先导入模型。');setWireframe(!scene.isWireframeOverlay?.());};
-$('#normalStrength').oninput=e=>$('#normalStrengthValue').textContent=Number(e.target.value).toFixed(1);$('#normalGenerateBtn').onclick=()=>runTask('正在生成法线贴图…',async()=>{await callScene('generateNormal',{size:state.size,strength:Number($('#normalStrength').value),flipY:false});toast('法线已生成并替换到模型。');});
+$('#normalStrength').oninput=e=>$('#normalStrengthValue').textContent=Number(e.target.value).toFixed(1);$('#normalGenerateBtn').onclick=()=>runTask('正在由当前颜色提取色法对齐法线…',async()=>{needModel();const preset=NORMAL_DETAIL_PRESETS[state.uvNormalPreset]||NORMAL_DETAIL_PRESETS.sculpt;const strength=Number($('#normalStrength').value)||preset.strength;const id=await callScene('generateNormal',{size:state.size,params:{...preset,preset:preset.id,strength},strength,blend:!!$('#uvNormalBlend')?.checked,flipY:!!$('#normalFlip')?.checked});if(id){state.selected=id;refreshLayers();showTab('layers');}});
 $$('[data-render]').forEach(button=>button.onclick=()=>{activateWithin('[data-render]',button);callScene('setRender',button.dataset.render).catch(e=>toast(e.message,true));});$$('[data-projection]').forEach(button=>button.onclick=()=>{activateWithin('[data-projection]',button);callScene('setProjection',button.dataset.projection).catch(e=>toast(e.message,true));});$$('[data-env]').forEach(button=>button.onclick=()=>{activateWithin('[data-env]',button);$('#viewport').className=`viewport env-${button.dataset.env}`;callScene('setEnv',button.dataset.env).catch(e=>toast(e.message,true));});
 $('#fitBtn').onclick=()=>callScene('fitView').catch(e=>toast(e.message,true));$('#zoomIn').onclick=()=>callScene('zoom',.85);$('#zoomOut').onclick=()=>callScene('zoom',1.15);$('#undoBtn').onclick=()=>runTask('正在撤销…',()=>callScene('undo'));$('#redoBtn').onclick=()=>runTask('正在重做…',()=>callScene('redo'));
 $('#opacitySlider').oninput=e=>{$('#opacityValue').textContent=e.target.value+'%';};$('#opacitySlider').onchange=async e=>{if(state.selected!==null)await callScene('setLayer',state.selected,{opacity:Number(e.target.value)/100});refreshLayers();};$('#deleteLayer').onclick=()=>runTask('正在删除图层…',()=>callScene('deleteLayer',state.selected));
-$('#exportBtn').onclick=()=>$('#exportModal').classList.add('open');$('#closeExport').onclick=()=>$('#exportModal').classList.remove('open');$('#exportColor').onclick=()=>$('#exportModal').classList.remove('open')||runTask('正在导出颜色贴图…',()=>callScene('exportTexture',{channel:'color',size:state.size}));$('#exportNormal').onclick=()=>$('#exportModal').classList.remove('open')||runTask('正在导出法线贴图…',()=>callScene('exportTexture',{channel:'normal',size:state.size}));$('#exportModel').onclick=()=>$('#exportModal').classList.remove('open')||runTask('正在导出模型…',()=>callScene('exportGLB'));$('#exportPreview').onclick=()=>$('#exportModal').classList.remove('open')||runTask('正在导出预览…',async()=>download(await callScene('capture'),'三维预览.png'));
+$('#exportBtn').onclick=()=>$('#exportModal').classList.add('open');$('#closeExport').onclick=()=>$('#exportModal').classList.remove('open');$('#exportColor').onclick=()=>$('#exportModal').classList.remove('open')||runTask('正在导出颜色贴图…',()=>callScene('exportTexture',{channel:'color',size:state.size}));$('#exportNormal').onclick=()=>$('#exportModal').classList.remove('open')||runTask('正在导出法线贴图…',()=>callScene('exportTexture',{channel:'normal',size:state.size,normalFormat:state.exportNormalFormat}));$('#exportModel').onclick=()=>$('#exportModal').classList.remove('open')||runTask('正在导出模型…',()=>callScene('exportGLB'));$('#exportPreview').onclick=()=>$('#exportModal').classList.remove('open')||runTask('正在导出预览…',async()=>download(await callScene('capture'),'三维预览.png'));
 function download(url,name){const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}
 $('#downloadSource').onclick=()=>{if(state.source)download(state.source.url,'原始图片.png');};
 $$('.modal-backdrop').forEach(modal=>modal.onclick=e=>{if(e.target===modal)modal.classList.remove('open');});window.addEventListener('keydown',e=>{if(e.key==='Escape')$$('.modal-backdrop').forEach(m=>m.classList.remove('open'));if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();$('#generateBtn').click();}});
@@ -986,9 +1102,106 @@ async function autoMatte(image,snapshot,channel,{closeup=false}={}){if(channel==
   if(channel==='emissive'){const f=await emissiveFilter(url,{maskUrl:snapshot?.mask});if(f.darkShare<.6)throw Error(`AI 没有按发光图生成（画成了普通颜色，模型上只有 ${Math.round(f.darkShare*100)}% 是黑的），这一面已跳过，可点 ↻ 重试`);url=f.url;}
   if(matte)matte.ms=Math.round(performance.now()-t);
   return {image:url,original:image,matte,align};}
-// AI normal images: keep relief only and project as tangent detail; raw mode keeps the old camera-space path.
-async function prepareNormal(image,snapshot){if(!$('#normalDetailOnly').checked)return {image,space:'view',detail:false};
-  const r=await detailNormal(image,{maskUrl:snapshot?.mask});return {image:r.url,original:image,space:'tangent',detail:true};}
+// 从 state 与滑块读取多频切线法线合成参数
+function currentHeightOptions(){
+  const hs=state.heightSynth;
+  return {strength:Number(hs.strength)||2.4,fine:(Number(hs.fine)||0)/100,medium:(Number(hs.medium)||0)/100,broad:(Number(hs.broad)||0)/100,invert:!!hs.invert,flipY:false};
+}
+// 同步“黑白高度图 → 多频法线”与“RGB 法线”两种模式在右侧面板与网页接力弹窗中的显隐及表单默认状态
+function syncNormalModeUI({rerenderRelay=true}={}){
+  const isHeight=state.normalMode==='height';
+  $('#normalModeHeight')?.classList.toggle('active',isHeight);
+  $('#normalModeRgb')?.classList.toggle('active',!isHeight);
+  $('#relayNormalHeightBtn')?.classList.toggle('active',isHeight);
+  $('#relayNormalRgbBtn')?.classList.toggle('active',!isHeight);
+  if($('#heightSynthBox'))$('#heightSynthBox').hidden=!isHeight;
+  if($('#normalRgbOptions'))$('#normalRgbOptions').hidden=isHeight;
+  if($('#heightStrength')){$('#heightStrength').value=String(state.heightSynth.strength);$('#heightStrengthVal').textContent=Number(state.heightSynth.strength).toFixed(1);}
+  if($('#heightFine')){$('#heightFine').value=String(state.heightSynth.fine);$('#heightFineVal').textContent=`${Math.round(state.heightSynth.fine)}%`;}
+  if($('#heightMedium')){$('#heightMedium').value=String(state.heightSynth.medium);$('#heightMediumVal').textContent=`${Math.round(state.heightSynth.medium)}%`;}
+  if($('#heightBroad')){$('#heightBroad').value=String(state.heightSynth.broad);$('#heightBroadVal').textContent=`${Math.round(state.heightSynth.broad)}%`;}
+  if($('#heightInvert'))$('#heightInvert').checked=!!state.heightSynth.invert;
+  if($('#normalFromColorOnly'))$('#normalFromColorOnly').checked=!!state.normalFromColorOnly;
+  if(isHeight){
+    if($('#normalSpace'))$('#normalSpace').value='tangent';
+    if($('#normalBlend'))$('#normalBlend').checked=true;
+  }
+  if(rerenderRelay&&state.webRelay&&!state.webRelay.applied&&state.webRelay.channel==='normal'){
+    renderWebRelayModal();
+  }
+}
+// 检测手动上传的图片是否本身已是蓝紫色切线/相机法线图，避免二次转换破坏现成法线
+async function looksLikeTangentNormalUrl(dataUrl){
+  const img=new Image();img.src=dataUrl;await img.decode();
+  const c=document.createElement('canvas');c.width=c.height=64;
+  try{
+    const ctx=c.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(img,0,0,64,64);
+    const d=ctx.getImageData(0,0,64,64).data;
+    let blueDominant=0,total=0;
+    for(let p=0;p<d.length;p+=4){
+      if(d[p+3]<128)continue;
+      total++;
+      if(d[p+2]>180&&(d[p+2]-(d[p]+d[p+1])*0.5)>45)blueDominant++;
+    }
+    return total>0&&(blueDominant/total)>0.65;
+  }finally{c.width=c.height=0;}
+}
+// 灰度高度图接力/生成后处理：先透明保留或抠底 + 3D 轮廓对齐，再合成多频切线空间法线
+async function prepareHeightNormal(image,snapshot,{closeup=false}={}){
+  const t=performance.now();let url=image,matte=null,align=null;
+  if($('#matteToggle').checked&&snapshot?.mask){
+    const r=await matteImage(image,{maskUrl:snapshot.mask,tolerance:Number($('#matteTolerance').value)});
+    url=r.url;matte={removed:r.removed,ms:0,background:r.background,nativeAlpha:!!r.nativeAlpha};
+  }
+  if(!closeup&&snapshot?.mask){
+    align=await alignImageToMask(url,snapshot.mask);
+    if(align.applied)url=align.url;
+  }
+  const synth=await heightMapToMultiFreqNormal(url,{maskUrl:snapshot?.mask||null,...currentHeightOptions()});
+  if(matte)matte.ms=Math.round(performance.now()-t);
+  return {image:synth.url,original:image,alignedHeightUrl:url,heightMaskUrl:snapshot?.mask||null,matte,align,space:'tangent',detail:true,isHeightMap:true};
+}
+// AI normal images: 高度图模式转为多频切线法线，RGB 模式按详情叠加或相机空间直通
+async function prepareNormal(image,snapshot,opts={}){
+  if(state.normalMode==='height')return prepareHeightNormal(image,snapshot,opts);
+  if(!$('#normalDetailOnly').checked)return {image,space:'view',detail:false};
+  const r=await detailNormal(image,{maskUrl:snapshot?.mask});return {image:r.url,original:image,space:'tangent',detail:true};
+}
+let heightSynthSeq=0, heightSynthTimer=null;
+// 滑动右侧多频参数时在不破坏画笔涂选的情况下实时重算待投射切线法线
+async function resynthesizeActiveHeightNormal(){
+  const src=state.source;
+  if(state.busy||state.channel!=='normal'||state.normalMode!=='height'||!src?.generation?.alignedHeightUrl)return;
+  const seq=++heightSynthSeq;
+  try{
+    const synth=await heightMapToMultiFreqNormal(src.generation.alignedHeightUrl,{maskUrl:src.generation.heightMaskUrl||null,...currentHeightOptions()});
+    if(seq!==heightSynthSeq||state.source!==src||state.channel!=='normal')return;
+    src.url=synth.url;src.width=synth.width;src.height=synth.height;
+    const img=$('#sourcePreview img');if(img)img.src=synth.url;
+    if($('#overlayImage'))$('#overlayImage').src=synth.url;
+    await callScene('setTexture',synth.url,{channel:'normal',name:src.name});
+    updateOverlay();updateSizeFacts();scheduleDraftSave(500);
+  }catch(e){toast(e.message||'重算多频法线失败。',true);}
+}
+function scheduleHeightResynth(immediate=false){
+  clearTimeout(heightSynthTimer);
+  if(immediate){resynthesizeActiveHeightNormal();return;}
+  heightSynthTimer=setTimeout(()=>resynthesizeActiveHeightNormal(),120);
+}
+$$('[data-normal-mode]').forEach(btn=>btn.onclick=()=>{
+  const next=btn.dataset.normalMode==='normal'?'normal':'height';
+  if(state.normalMode===next)return;
+  state.normalMode=next;
+  syncNormalModeUI({rerenderRelay:true});
+  scheduleDraftSave(400);
+});
+for(const [id,key,outId,fmt] of [['heightStrength','strength','heightStrengthVal',v=>Number(v).toFixed(1)],['heightFine','fine','heightFineVal',v=>`${Math.round(v)}%`],['heightMedium','medium','heightMediumVal',v=>`${Math.round(v)}%`],['heightBroad','broad','heightBroadVal',v=>`${Math.round(v)}%`]]){
+  const el=$(`#${id}`);
+  if(el)el.oninput=e=>{const n=Number(e.target.value);state.heightSynth[key]=n;if($(`#${outId}`))$(`#${outId}`).textContent=fmt(n);scheduleHeightResynth(false);};
+}
+if($('#heightInvert'))$('#heightInvert').onchange=e=>{state.heightSynth.invert=!!e.target.checked;scheduleHeightResynth(true);};
+syncNormalModeUI({rerenderRelay:false});
 $('#matteTolerance').oninput=e=>$('#matteToleranceValue').textContent=e.target.value;
 // ── Six-view automatic texturing ─────────────────────────────────────────────
 const FACE_NAMES={front:'前',back:'后',left:'左',right:'右',top:'上',bottom:'下',inner_left:'右腿内侧',inner_right:'左腿内侧'};
@@ -1001,8 +1214,10 @@ function renderFaceGrid(){const m=state.multi;$('#faceGrid').innerHTML=m?Object.
   $$('[data-regen]').forEach(el=>el.onclick=()=>regenerateFace(el.dataset.regen));
   $$('[data-look]').forEach(el=>el.onclick=()=>{try{scene.viewFrom(el.dataset.look)}catch(e){toast(e.message,true)}});}
 async function generateFace(face,signal){const m=state.multi,v=m.views[face];Object.assign(v,{status:'running',started:performance.now(),error:''});renderFaceGrid();
-  const viewName=face.replace('inner_',''),faceRefs=resolveRefsForView(viewName);
-  const body={...state.api,model:m.model,useServerConfig:state.useServerConfig,prompt:buildGenerationPrompt({channel:m.channel,extra:$('#promptInput').value.trim(),view:viewName,cut:face.startsWith('inner_'),references:faceRefs,primaryIndex:0}),size:$('#apiSize').value.trim()||'auto',mode:'edits',image:v.snapshot.image,...buildRefRequest(faceRefs)};
+  const useFromColor=isFromColorHeight(m.channel);
+  const viewName=face.replace('inner_',''),faceRefs=useFromColor?[]:resolveRefsForView(viewName);
+  const faceImg=(m.channel==='normal'&&state.normalMode==='height'&&v.snapshot.mask)?v.snapshot.mask:v.snapshot.image;
+  const body={...state.api,model:m.model,useServerConfig:state.useServerConfig,prompt:buildGenerationPrompt({channel:m.channel,normalMode:state.normalMode,extra:$('#promptInput').value.trim(),view:viewName,cut:face.startsWith('inner_'),references:faceRefs,primaryIndex:0,fromColorMap:useFromColor}),size:$('#apiSize').value.trim()||'auto',mode:'edits',image:faceImg,...buildRefRequest(faceRefs)};
   try{const r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});const j=await r.json();if(!r.ok)throw Error(j.error?.message||j.error||`接口请求失败（${r.status}）`);if(!j.image)throw Error('接口没有返回可用图片。');
     const img=new Image();img.src=j.image;await img.decode();const matted=m.channel==='normal'?await prepareNormal(j.image,v.snapshot):await autoMatte(j.image,v.snapshot,m.channel);v.space=matted.space||'view';Object.assign(v,{status:'done',image:matted.image,original:matted.original,matte:matted.matte,width:img.naturalWidth,height:img.naturalHeight,ms:performance.now()-v.started,include:true});
   }catch(e){Object.assign(v,{status:e.name==='AbortError'?'cancelled':'error',error:e.message});}
@@ -1010,8 +1225,8 @@ async function generateFace(face,signal){const m=state.multi,v=m.views[face];Obj
 async function mergeFaces(){const m=state.multi,views=Object.values(m.views).filter(v=>v.status==='done'&&v.include);if(!views.length)throw Error('没有勾选可用的视角。');
   const t=performance.now();m.layerId=await callScene('projectViews',{views:views.map(v=>({image:v.image,snapshot:v.snapshot,normalSpace:v.space})),size:state.size,channel:m.channel,normalSpace:'view',normalBlend:m.channel==='normal'&&$('#normalBlend').checked,replaceId:m.layerId,fillOnly:!!m.fillOnly,name:m.label?`${m.label}${m.channel==='normal'?'·法线':''}`:m.channel==='normal'?'六面法线':m.channel==='emissive'?'六面自发光':'六面颜色'});
   return {count:views.length,bakeMs:performance.now()-t};}
-function startSixTimer(controller){state.abort=controller;$('#sixCancel').hidden=false;const t0=performance.now();const tick=()=>{const m=state.multi,vs=Object.values(m.views),done=vs.filter(v=>v.status==='done').length,running=vs.filter(v=>v.status==='running').length;const doneMs=vs.filter(v=>v.status==='done').map(v=>v.ms),avg=doneMs.length?doneMs.reduce((x,y)=>x+y,0)/doneMs.length:50000,left=Math.max(0,Math.ceil((vs.length-done)/3)*avg-(performance.now()-t0)%avg);$('#sixLabel').textContent=running?`生成中 ${done}/${vs.length} · 已用 ${((performance.now()-t0)/1000).toFixed(0)} 秒 · 约剩 ${Math.max(5,Math.round(left/1000))} 秒`:'正在合并投射…';status($('#sixLabel').textContent);renderFaceGrid();};tick();state.timer=setInterval(tick,500);return t0;}
-function stopSixTimer(){clearInterval(state.timer);state.abort=null;$('#sixCancel').hidden=true;$('#sixLabel').textContent='一键生成 6 面并投射';}
+function startSixTimer(controller){state.abort=controller;$('#sixCancel').hidden=false;const t0=performance.now();const tick=()=>{const m=state.multi,vs=Object.values(m.views),done=vs.filter(v=>v.status==='done').length,running=vs.filter(v=>v.status==='running').length;const doneMs=vs.filter(v=>v.status==='done').map(v=>v.ms),avg=doneMs.length?doneMs.reduce((x,y)=>x+y,0)/doneMs.length:50000,left=Math.max(0,Math.ceil((vs.length-done)/3)*avg-(performance.now()-t0)%avg),elapsed=((performance.now()-t0)/1000).toFixed(0);$('#sixLabel').textContent=running?`6面 ${done}/${vs.length} · ${elapsed}s`:'合并投射…';status(running?`6面生成中 ${done}/${vs.length} · 已用 ${elapsed} 秒 · 约剩 ${Math.max(5,Math.round(left/1000))} 秒`:'正在合并投射…');renderFaceGrid();};tick();state.timer=setInterval(tick,500);return t0;}
+function stopSixTimer(){clearInterval(state.timer);state.abort=null;$('#sixCancel').hidden=true;$('#sixLabel').textContent='一键生成 6 面';}
 $('#sixBtn').onclick=()=>{if(state.busy)return;try{checkCanGenerate();}catch(e){return toast(e.message,true);}const faces=$$('#facePicks input:checked').map(el=>el.value);if(!faces.length)return toast('请至少勾选一个视角。',true);
   runTask('正在截取六面视角…',async()=>{callScene('unlockView');syncLock();const snaps=await callScene('captureFaces',faces);
     state.multi={channel:state.channel,model:currentModel(),layerId:null,fillOnly:false,label:'',views:Object.fromEntries(snaps.map(sn=>[sn.face,{snapshot:sn,status:'waiting',include:true}]))};
@@ -1069,7 +1284,7 @@ $('#aoStrength').oninput=e=>{$('#aoStrengthValue').textContent=e.target.value+'%
 const ZONE_PRESETS={'钢 / 银':[1,.32],'抛光金':[1,.22],'旧铜':[.85,.5],'黑铁':[.8,.6],'木':[0,.75],'皮革':[0,.6],'布料':[0,.9],'宝石 / 漆':[0,.2]};
 function renderZones(){const z=scene.getZones?.();$('#zoneDetails').hidden=!z;$('#zoneCount').textContent=z?`${z.length} 种`:'';const seen={};
   $('#zoneList').innerHTML=z?z.map(v=>{seen[v.label]=(seen[v.label]||0)+1;const name=z.filter(x=>x.label===v.label).length>1?`${v.label} ${seen[v.label]}`:v.label;
-    return `<div class="zone-row"><span class="zone-swatch" style="background:${v.color}" title="占模型 ${Math.round(v.share*100)}%"><small>${Math.round(v.share*100)}%</small></span><div class="zone-head"><input class="zone-name" data-zone-name="${v.index}" value="${escapeHTML(name)}" aria-label="材质名称"><select class="zone-preset" data-zone-preset="${v.index}" aria-label="材质预设"><option value="">预设…</option>${Object.keys(ZONE_PRESETS).map(k=>`<option>${k}</option>`).join('')}</select></div><label>金属<input type="range" min="0" max="100" value="${Math.round(v.metal*100)}" data-zone-metal="${v.index}"><output>${v.metal.toFixed(2)}</output></label><label>粗糙<input type="range" min="0" max="100" value="${Math.round(v.rough*100)}" data-zone-rough="${v.index}"><output>${v.rough.toFixed(2)}</output></label></div>`;}).join(''):'';
+    return `<div class="zone-row"><span class="zone-swatch" style="background:${v.color}" title="占模型 ${Math.round(v.share*100)}%"><small>${Math.round(v.share*100)}%</small></span><div class="zone-head"><input class="zone-name" data-zone-name="${v.index}" value="${escapeHTML(t(name))}" aria-label="材质名称"><select class="zone-preset" data-zone-preset="${v.index}" aria-label="材质预设"><option value="">预设…</option>${Object.keys(ZONE_PRESETS).map(k=>`<option value="${escapeHTML(k)}">${escapeHTML(k)}</option>`).join('')}</select></div><label>金属<input type="range" min="0" max="100" value="${Math.round(v.metal*100)}" data-zone-metal="${v.index}"><output>${v.metal.toFixed(2)}</output></label><label>粗糙<input type="range" min="0" max="100" value="${Math.round(v.rough*100)}" data-zone-rough="${v.index}"><output>${v.rough.toFixed(2)}</output></label></div>`;}).join(''):'';
   const bind=(sel,key)=>$$(sel).forEach(el=>{el.oninput=()=>{el.nextElementSibling.textContent=(el.value/100).toFixed(2);scene.setZone(Number(el.dataset[key]),{[key==='zoneMetal'?'metal':'rough']:el.value/100});};});
   bind('[data-zone-metal]','zoneMetal');bind('[data-zone-rough]','zoneRough');
   $$('[data-zone-preset]').forEach(el=>el.onchange=()=>{const v=ZONE_PRESETS[el.value];if(!v)return;scene.setZone(Number(el.dataset.zonePreset),{metal:v[0],rough:v[1],label:el.value});renderZones();});
@@ -1137,7 +1352,7 @@ mountBatchPanel({toast});
 setInterval(()=>{const n=(scene.getLayers?.()||[]).length;$('#rpBadge-layers').textContent=n||'';$('#rpBadge-project').textContent=state.source?'•':'';},500);
 const _loadSource=loadSource;loadSource=async(...a)=>{const r=await _loadSource(...a);showTab('project');return r;};
 $('#zoneBtn').addEventListener('click',()=>setTimeout(()=>{if(scene.getZones?.())showTab('material');},600));
-$('#brushToggle').onchange=e=>{const on=e.target.checked,b=ensureBrush();b.setEnabled(on);$('#brushTools').hidden=!on;$('#projectionOverlay').classList.toggle('brushing',on);
+$('#brushToggle').onchange=e=>{const on=e.target.checked,b=ensureBrush();if(on){leaveNormalBrush();leaveNormalMaskBrush?.();}b.setEnabled(on);$('#brushTools').hidden=!on;$('#projectionOverlay').classList.toggle('brushing',on);
   // Painting needs the overlay visible and a clear view of the generated image.
   if(on){$('#projectionOverlay').classList.add('visible');$('#overlayToggle').classList.add('active');if(Number($('#overlayOpacitySlider').value)<60){$('#overlayOpacitySlider').value=100;updateOverlay();}}};
 $('#brushPaint').onclick=()=>ensureBrush().setMode('paint');$('#brushErase').onclick=()=>ensureBrush().setMode('erase');
@@ -1166,6 +1381,7 @@ let ormBrush=null,ormPrevRender='MAT';
 function ormSync(){const st=ormBrush?.state;if(!st)return;$('#ormPaint').classList.toggle('active',st.mode==='paint');$('#ormErase').classList.toggle('active',st.mode==='erase');
   $('#ormValue').value=Math.round(st.value*100);$('#ormValueOut').textContent=st.value.toFixed(2);$('#ormSize').value=Math.round(st.size);$('#ormSizeOut').textContent=Math.round(st.size);}
 function enterOrmMode(target){if(!state.modelLoaded){toast('请先导入模型。',true);return;}
+  leaveNormalBrush();leaveNormalMaskBrush?.();
   callScene('unlockView');syncLock();state.ormTarget=target;
   if(!ormBrush)ormBrush=createOrmBrush({host:$('#viewport'),setOrbit:on=>scene.setOrbit(on),onChange:ormSync,
     onStroke:async({image,mode,aspect})=>{try{await scene.paintORM({image,mode,aspect,target:state.ormTarget});sessionGuard.markDirty();}catch(e){toast(e.message,true);}}});
@@ -1184,7 +1400,543 @@ ormSlide('#ormValue','#ormValueOut','value',v=>v/100,v=>v.toFixed(2));ormSlide('
 ormSlide('#ormHard','#ormHardOut','hardness',v=>v/100,v=>Math.round(v*100)+'%');ormSlide('#ormFlow','#ormFlowOut','flow',v=>v/100,v=>Math.round(v*100)+'%');
 ormSlide('#ormScatter','#ormScatterOut','scatter',v=>v/100,v=>Math.round(v*100)+'%');ormSlide('#ormJitter','#ormJitterOut','jitter',v=>v/100,v=>v.toFixed(2));
 $('#ormUndo').onclick=()=>{if(!scene.undoORMPaint())toast('没有可以撤销的笔刷。');};
-$('#ormClear').onclick=()=>{if(confirm(`清除所有${state.ormTarget==='roughness'?'粗糙度':'金属度'}笔刷？`))scene.clearORMPaint(state.ormTarget);};
+$('#ormClear').onclick=()=>{if(confirm(t(`清除所有${state.ormTarget==='roughness'?'粗糙度':'金属度'}笔刷？`)))scene.clearORMPaint(state.ormTarget);};
+
+// ── 3D 纯法线雕刻笔刷与 Alpha 印章（只改法线、不改颜色） ────────────────────────
+let normalBrush=null;
+let normalMaskBrush=null, normalMaskLayerId=null, zoneFilterExpanded=false;
+function syncNormalBrushUI(){
+  const st=normalBrush?.state;
+  const active=!!st?.enabled;
+  $('#normalBrushToggle')?.classList.toggle('active',active);
+  if($('#normalBrushToggle'))$('#normalBrushToggle').textContent=active?'退出 3D 法线雕刻笔刷':'开启 3D 法线雕刻笔刷 / 印章';
+  if($('#normalBrushPanel'))$('#normalBrushPanel').hidden=!active;
+  if(!st)return;
+  $('#nbRaise')?.classList.toggle('active',st.mode==='raise');
+  $('#nbCarve')?.classList.toggle('active',st.mode==='carve');
+  $$('#nbPresets [data-nb-preset]').forEach(b=>b.classList.toggle('active',b.dataset.nbPreset===st.preset));
+  if($('#nbStrength')){$('#nbStrength').value=String(st.strength);$('#nbStrengthOut').textContent=Number(st.strength).toFixed(1);}
+  if($('#nbSize')){$('#nbSize').value=String(Math.round(st.size));$('#nbSizeOut').textContent=String(Math.round(st.size));}
+  if($('#nbHard')){$('#nbHard').value=String(Math.round(st.hardness*100));$('#nbHardOut').textContent=`${Math.round(st.hardness*100)}%`;}
+  if($('#nbAngle')){$('#nbAngle').value=String(Math.round(st.angle));$('#nbAngleOut').textContent=`${Math.round(st.angle)}°`;}
+  if($('#nbAlphaBtn'))$('#nbAlphaBtn').textContent=st.preset==='custom'&&st.customName?`✓ 印章：${st.customName}`:'上传自定义 Alpha 印章';
+}
+function leaveNormalBrush(){
+  if(!normalBrush?.state?.enabled)return;
+  normalBrush.setEnabled(false);
+  syncNormalBrushUI();
+}
+function enterNormalBrush(){
+  if(!state.modelLoaded)return toast('请先导入模型。',true);
+  if(brush?.isActive())resetBrush();
+  leaveNormalMaskBrush?.();
+  clearWebRelay({unlock:true});
+  callScene('unlockView');syncLock();
+  if(!normalBrush){
+    normalBrush=createNormalBrush({
+      host:$('#viewport'),
+      setOrbit:on=>scene.setOrbit(on),
+      onChange:syncNormalBrushUI,
+      onStroke:async({image,aspect,label})=>{
+        await callScene('paintNormal',{image,aspect,size:state.size,label});
+        refreshLayers();
+      },
+    });
+  }
+  normalBrush.setEnabled(true);
+  syncNormalBrushUI();
+  toast('已开启 3D 法线雕刻：直接在模型上画裂纹或盖印章（只改法线不改颜色），按住空格可转动视角。');
+}
+if($('#nbPresets')){
+  $('#nbPresets').innerHTML=NORMAL_BRUSH_PRESETS.map(p=>`<button type="button" data-nb-preset="${p.id}" title="${p.isStamp?'单次点击盖章':'在模型上涂刷绘制'}">${p.label}</button>`).join('');
+  $$('#nbPresets [data-nb-preset]').forEach(btn=>btn.onclick=()=>{
+    const meta=NORMAL_BRUSH_PRESETS.find(x=>x.id===btn.dataset.nbPreset);
+    normalBrush?.set({preset:btn.dataset.nbPreset,mode:meta?.defaultMode||'raise'});
+  });
+}
+if($('#normalBrushToggle'))$('#normalBrushToggle').onclick=()=>normalBrush?.state?.enabled?leaveNormalBrush():enterNormalBrush();
+if($('#nbClose'))$('#nbClose').onclick=leaveNormalBrush;
+if($('#nbRaise'))$('#nbRaise').onclick=()=>normalBrush?.set({mode:'raise'});
+if($('#nbCarve'))$('#nbCarve').onclick=()=>normalBrush?.set({mode:'carve'});
+const bindNbSlide=(id,outId,key,mapVal,fmt)=>$(id)&&($(id).oninput=e=>{const v=mapVal(Number(e.target.value));normalBrush?.set({[key]:v});if($(outId))$(outId).textContent=fmt(v);});
+bindNbSlide('#nbStrength','#nbStrengthOut','strength',v=>v,v=>v.toFixed(1));
+bindNbSlide('#nbSize','#nbSizeOut','size',v=>v,v=>String(Math.round(v)));
+bindNbSlide('#nbHard','#nbHardOut','hardness',v=>v/100,v=>`${Math.round(v*100)}%`);
+bindNbSlide('#nbAngle','#nbAngleOut','angle',v=>v,v=>`${Math.round(v)}°`);
+if($('#nbAlphaBtn'))$('#nbAlphaBtn').onclick=()=>$('#nbAlphaInput')?.click();
+if($('#nbAlphaInput'))$('#nbAlphaInput').onchange=async e=>{
+  const f=e.target.files?.[0];e.target.value='';
+  if(!f)return;
+  try{
+    if(!normalBrush)enterNormalBrush();
+    await normalBrush.setCustomAlpha(await readDataURL(f),f.name.replace(/\.[^.]+$/,''));
+    toast(`已载入自定义法线印章「${f.name}」，点击模型表面即可盖章。`);
+  }catch(err){toast(err.message,true);}
+};
+if($('#nbUndo'))$('#nbUndo').onclick=()=>runTask('正在撤销雕刻…',()=>callScene('undo'));
+if($('#nbClear'))$('#nbClear').onclick=()=>{if(confirm(t('清除全部 3D 法线雕刻笔触？')))runTask('正在清除雕刻…',()=>callScene('clearNormalPaint'));};
+if($('#syncNormalStrength'))$('#syncNormalStrength').oninput=e=>{if($('#syncNormalStrengthVal'))$('#syncNormalStrengthVal').textContent=Number(e.target.value).toFixed(1);};
+
+// ── 跨材质预设切换、AI 颜色转高度快捷入口 & 导出格式切换 ──────────────────────────
+const applyPresetButtons=(sel,attr,activeId)=>$$(sel).forEach(b=>b.classList.toggle('active',b.dataset[attr]===activeId));
+const syncExportNormalUI=()=>{
+  const fmt=state.exportNormalFormat==='directx'?'directx':'opengl';
+  $$('#exportNormalFormatBar [data-export-normal-fmt]').forEach(b=>b.classList.toggle('active',b.dataset.exportNormalFmt===fmt));
+  if($('#exportNormalDesc'))$('#exportNormalDesc').textContent=fmt==='directx'
+    ?'DirectX (−Y 翻转绿通道 · UE5 / 3ds Max 直用)'
+    :'OpenGL (+Y 向上 · Blender / Unity 直用)';
+};
+syncExportNormalUI();
+$$('#exportNormalFormatBar [data-export-normal-fmt]').forEach(btn=>btn.onclick=()=>{
+  state.exportNormalFormat=btn.dataset.exportNormalFmt==='directx'?'directx':'opengl';
+  try{localStorage.setItem('yingwen.exportNormalFormat',state.exportNormalFormat);}catch{}
+  syncExportNormalUI();
+});
+
+$$('#syncNormalPresets [data-sn-preset]').forEach(btn=>btn.onclick=()=>{
+  const id=btn.dataset.snPreset;
+  const preset=NORMAL_DETAIL_PRESETS[id];
+  if(!preset)return;
+  state.syncNormalPreset=id;
+  applyPresetButtons('#syncNormalPresets [data-sn-preset]','snPreset',id);
+  if($('#syncNormalStrength'))$('#syncNormalStrength').value=String(preset.strength);
+  if($('#syncNormalStrengthVal'))$('#syncNormalStrengthVal').textContent=preset.strength.toFixed(1);
+  scheduleDraftSave(400);
+});
+
+$$('#uvNormalPresets [data-uv-preset]').forEach(btn=>btn.onclick=()=>{
+  const id=btn.dataset.uvPreset;
+  const preset=NORMAL_DETAIL_PRESETS[id];
+  if(!preset)return;
+  state.uvNormalPreset=id;
+  applyPresetButtons('#uvNormalPresets [data-uv-preset]','uvPreset',id);
+  if($('#normalStrength'))$('#normalStrength').value=String(preset.strength);
+  if($('#normalStrengthValue'))$('#normalStrengthValue').textContent=preset.strength.toFixed(1);
+  scheduleDraftSave(400);
+});
+
+if($('#normalFromColorOnly'))$('#normalFromColorOnly').onchange=e=>{
+  state.normalFromColorOnly=!!e.target.checked;
+  if(state.webRelay&&!state.webRelay.applied&&state.webRelay.channel==='normal'){
+    renderWebRelayModal();
+  }
+  scheduleDraftSave(400);
+};
+
+if($('#jumpNormalAdjustBtn'))$('#jumpNormalAdjustBtn').onclick=()=>{
+  const layers=scene?.getLayers?.()||[];
+  const target=layers.find(l=>l.id===state.syncNormalLayerId)||[...layers].reverse().find(l=>l.channel==='normal');
+  if(!target)return toast('请先投射生成法线图层。',true);
+  state.selected=target.id;
+  refreshLayers();
+  showTab('layers');
+  $('#layerNormalInspector')?.scrollIntoView?.({behavior:'smooth',block:'nearest'});
+};
+
+if($('#aiColorToNormalBtn'))$('#aiColorToNormalBtn').onclick=async()=>{
+  if(!state.modelLoaded)return toast('请先导入模型。',true);
+  state.normalMode='height';
+  state.normalFromColorOnly=true;
+  if($('#normalFromColorOnly'))$('#normalFromColorOnly').checked=true;
+  const normalTab=$('[data-channel="normal"]');
+  if(normalTab)await normalTab.onclick();
+  syncNormalModeUI({rerenderRelay:false});
+  showTab('project');
+  toast('已切换到「基于当前已上色贴图生成黑白高度图 → 物理法线」模式：可直接点「免 API 接力」或「生成当前视角法线」。');
+};
+
+// ── 图层法线无损二次微调控制器（#layerNormalInspector） ─────────────────────────────
+let layerTuneSeq=0, layerTuneTimer=null;
+const getSelectedNormalLayer=()=>(scene?.getLayers?.()||[]).find(l=>l.id===state.selected&&l.channel==='normal')||null;
+const setLnStatus=(text,busyFlag=false)=>{
+  const el=$('#lnStatus');
+  if(!el)return;
+  el.textContent=text;
+  el.classList.toggle('busy',busyFlag);
+};
+
+function syncLayerNormalInspector(){
+  const box=$('#layerNormalInspector');
+  if(!box)return;
+  const layer=getSelectedNormalLayer();
+  if(!layer){box.hidden=true;leaveNormalMaskBrush();closeUvMaskSplit();return;}
+  if(normalMaskLayerId&&normalMaskLayerId!==layer.id)leaveNormalMaskBrush();
+  box.hidden=false;
+
+  const gainPct=Math.round((layer.normalGain??1)*100);
+  if($('#lnGain'))$('#lnGain').value=String(gainPct);
+  if($('#lnGainVal'))$('#lnGainVal').textContent=`${gainPct}%`;
+  if($('#lnInvertXY'))$('#lnInvertXY').checked=!!layer.invertXY;
+  if($('#lnMaskBadge'))$('#lnMaskBadge').hidden=!layer.hasMask;
+  if(typeof renderLnZonePills==='function')renderLnZonePills(layer);
+  syncNormalMaskUI();
+  syncUvMaskSplit();
+
+  const recipe=layer.normalRecipe;
+  if($('#lnRecipeBox'))$('#lnRecipeBox').hidden=!recipe;
+  if(!recipe)return;
+
+  const isColor=recipe.kind!=='projected-height';
+  if($('#lnPresets'))$('#lnPresets').hidden=!isColor;
+  if($('#lnChromaWrap'))$('#lnChromaWrap').hidden=!isColor;
+  if($('#lnNoiseWrap'))$('#lnNoiseWrap').hidden=!isColor;
+
+  const p=recipe.params||{};
+  if(isColor)applyPresetButtons('#lnPresets [data-ln-preset]','lnPreset',p.preset||'');
+  if($('#lnStrength')){$('#lnStrength').value=String(p.strength??2.6);$('#lnStrengthVal').textContent=Number(p.strength??2.6).toFixed(1);}
+  if($('#lnFine')){$('#lnFine').value=String(Math.round((p.fine??1)*100));$('#lnFineVal').textContent=`${Math.round((p.fine??1)*100)}%`;}
+  if($('#lnMedium')){$('#lnMedium').value=String(Math.round((p.medium??0.95)*100));$('#lnMediumVal').textContent=`${Math.round((p.medium??0.95)*100)}%`;}
+  if($('#lnBroad')){$('#lnBroad').value=String(Math.round((p.broad??0.35)*100));$('#lnBroadVal').textContent=`${Math.round((p.broad??0.35)*100)}%`;}
+  if($('#lnChroma')){$('#lnChroma').value=String(Math.round((p.chromaSuppress??0.72)*100));$('#lnChromaVal').textContent=`${Math.round((p.chromaSuppress??0.72)*100)}%`;}
+  const noisePct=Math.round(Math.min(100,Math.max(0,((p.noiseFloor??0.004)/0.015)*100)));
+  if($('#lnNoise')){$('#lnNoise').value=String(noisePct);$('#lnNoiseVal').textContent=`${noisePct}%`;}
+}
+
+function readLnRecipeParams(baseParams){
+  return {
+    ...(baseParams||{}),
+    strength:Number($('#lnStrength')?.value)||2.6,
+    fine:(Number($('#lnFine')?.value)||0)/100,
+    medium:(Number($('#lnMedium')?.value)||0)/100,
+    broad:(Number($('#lnBroad')?.value)||0)/100,
+    chromaSuppress:(Number($('#lnChroma')?.value)||0)/100,
+    noiseFloor:((Number($('#lnNoise')?.value)||0)/100)*0.015,
+  };
+}
+
+async function runLayerNormalRebake(layerId,params,{targetSize,busyText,doneText,seq}){
+  try{
+    setLnStatus(busyText,true);
+    const layer=(scene?.getLayers?.()||[]).find(l=>l.id===layerId);
+    const recipe=layer?.normalRecipe;
+    if(!recipe||seq!==layerTuneSeq)return;
+
+    if(recipe.kind==='uv-color'){
+      await scene.rebuildUvNormalLayer(layerId,{size:targetSize,params,recordHistory:false});
+    }else if(recipe.kind==='projected-color'||recipe.kind==='projected-height'){
+      const srcs=scene.getNormalRecipeSources?.(layerId);
+      if(!srcs?.sourceUrl)return;
+      const workSize=Math.min(targetSize<=1024?1024:4096,targetSize);
+      const synth=recipe.kind==='projected-height'
+        ?await heightMapToMultiFreqNormal(srcs.sourceUrl,{maskUrl:srcs.maskUrl,...params,workSize})
+        :await colorToAlignedMultiFreqNormal(srcs.sourceUrl,{maskUrl:srcs.maskUrl,...params,workSize});
+      if(seq!==layerTuneSeq)return;
+      await scene.reprojectNormalLayer(layerId,{imageUrl:synth.url,size:targetSize,params,recordHistory:false});
+    }
+    if(seq!==layerTuneSeq)return;
+    setLnStatus(doneText,false);
+    if(targetSize>=state.size){
+      refreshLayers();
+      sessionGuard.markDirty();
+      scheduleDraftSave(500);
+    }
+  }catch(err){
+    if(seq===layerTuneSeq){
+      setLnStatus('调整失败',false);
+      toast(err.message||'法线微调更新失败。',true);
+    }
+  }
+}
+
+function triggerLayerNormalTune({finalize=false,overrideParams=null}={}){
+  const layer=getSelectedNormalLayer();
+  if(!layer?.normalRecipe)return;
+  const layerId=layer.id;
+  const nextParams=overrideParams||{...readLnRecipeParams(layer.normalRecipe.params),preset:overrideParams===null?(layer.normalRecipe.params?.preset||''):overrideParams.preset};
+  clearTimeout(layerTuneTimer);
+  const seq=++layerTuneSeq;
+  if(finalize){
+    setLnStatus(`正在同步 ${state.size>=4096?'4K':state.size}…`,true);
+    runLayerNormalRebake(layerId,nextParams,{
+      targetSize:state.size,
+      busyText:`正在同步 ${state.size>=4096?'4K':state.size}…`,
+      doneText:`已同步 ${state.size>=4096?'4K':state.size}`,
+      seq,
+    });
+    return;
+  }
+  const previewSize=Math.min(1024,state.size);
+  setLnStatus('1K 预览中…',true);
+  layerTuneTimer=setTimeout(()=>{
+    runLayerNormalRebake(layerId,nextParams,{
+      targetSize:previewSize,
+      busyText:'1K 预览中…',
+      doneText:'预览就绪（松手精烘 4K）',
+      seq,
+    });
+  },160);
+}
+
+if($('#lnGain'))$('#lnGain').oninput=e=>{
+  const layer=getSelectedNormalLayer();if(!layer)return;
+  const pct=Number(e.target.value)||100;
+  if($('#lnGainVal'))$('#lnGainVal').textContent=`${pct}%`;
+  scene.setLayer(layer.id,{normalGain:pct/100},{recordHistory:false});
+  setLnStatus('深度已实时刷新',false);
+};
+if($('#lnGain'))$('#lnGain').onchange=()=>{sessionGuard.markDirty();scheduleDraftSave(400);};
+if($('#lnInvertXY'))$('#lnInvertXY').onchange=e=>{
+  const layer=getSelectedNormalLayer();if(!layer)return;
+  scene.setLayer(layer.id,{invertXY:!!e.target.checked},{recordHistory:false});
+  setLnStatus(e.target.checked?'凹凸已反转':'方向已还原',false);
+  sessionGuard.markDirty();
+  scheduleDraftSave(400);
+};
+
+$$('#lnPresets [data-ln-preset]').forEach(btn=>btn.onclick=()=>{
+  const layer=getSelectedNormalLayer();if(!layer?.normalRecipe)return;
+  const preset=NORMAL_DETAIL_PRESETS[btn.dataset.lnPreset];
+  if(!preset)return;
+  const nextParams={...(layer.normalRecipe.params||{}),...preset,preset:preset.id};
+  applyPresetButtons('#lnPresets [data-ln-preset]','lnPreset',preset.id);
+  if($('#lnStrength')){$('#lnStrength').value=String(preset.strength);$('#lnStrengthVal').textContent=preset.strength.toFixed(1);}
+  if($('#lnFine')){$('#lnFine').value=String(Math.round(preset.fine*100));$('#lnFineVal').textContent=`${Math.round(preset.fine*100)}%`;}
+  if($('#lnMedium')){$('#lnMedium').value=String(Math.round(preset.medium*100));$('#lnMediumVal').textContent=`${Math.round(preset.medium*100)}%`;}
+  if($('#lnBroad')){$('#lnBroad').value=String(Math.round(preset.broad*100));$('#lnBroadVal').textContent=`${Math.round(preset.broad*100)}%`;}
+  if($('#lnChroma')){$('#lnChroma').value=String(Math.round(preset.chromaSuppress*100));$('#lnChromaVal').textContent=`${Math.round(preset.chromaSuppress*100)}%`;}
+  const nPct=Math.round((preset.noiseFloor/0.015)*100);
+  if($('#lnNoise')){$('#lnNoise').value=String(nPct);$('#lnNoiseVal').textContent=`${nPct}%`;}
+  triggerLayerNormalTune({finalize:true,overrideParams:nextParams});
+});
+
+for(const [id,outId,fmt] of [
+  ['lnStrength','lnStrengthVal',v=>Number(v).toFixed(1)],
+  ['lnFine','lnFineVal',v=>`${Math.round(v)}%`],
+  ['lnMedium','lnMediumVal',v=>`${Math.round(v)}%`],
+  ['lnBroad','lnBroadVal',v=>`${Math.round(v)}%`],
+  ['lnChroma','lnChromaVal',v=>`${Math.round(v)}%`],
+  ['lnNoise','lnNoiseVal',v=>`${Math.round(v)}%`],
+]){
+  const el=$(`#${id}`);
+  if(!el)continue;
+  el.oninput=e=>{
+    if($(`#${outId}`))$(`#${outId}`).textContent=fmt(e.target.value);
+    triggerLayerNormalTune({finalize:false});
+  };
+  el.onchange=()=>{
+    if($(`#${outId}`))$(`#${outId}`).textContent=fmt(el.value);
+    triggerLayerNormalTune({finalize:true});
+  };
+}
+
+// ── 法线局部蒙版画笔与按材质分区过滤（区分平面衣纹 / 刺绣与金属） ───────────────
+function syncNormalMaskUI(){
+  const st=normalMaskBrush?.state;
+  const active=!!st?.enabled;
+  if($('#normalMaskPanel'))$('#normalMaskPanel').hidden=!active;
+  $('#lnMaskEraseBtn')?.classList.toggle('active',active&&st.mode==='erase');
+  $('#lnMaskPaintOnlyBtn')?.classList.toggle('active',active&&st.mode==='paint');
+  if(!st)return;
+  $('#nmErase')?.classList.toggle('active',st.mode==='erase');
+  $('#nmPaint')?.classList.toggle('active',st.mode==='paint');
+  if($('#nmSize')){$('#nmSize').value=String(Math.round(st.size));if($('#nmSizeOut'))$('#nmSizeOut').textContent=String(Math.round(st.size));}
+  if($('#nmHard')){$('#nmHard').value=String(Math.round(st.hardness*100));if($('#nmHardOut'))$('#nmHardOut').textContent=`${Math.round(st.hardness*100)}%`;}
+  if($('#nmFlow')){$('#nmFlow').value=String(Math.round(st.flow*100));if($('#nmFlowOut'))$('#nmFlowOut').textContent=`${Math.round(st.flow*100)}%`;}
+}
+function leaveNormalMaskBrush(){
+  if(!normalMaskBrush?.state?.enabled){normalMaskLayerId=null;syncNormalMaskUI();return;}
+  normalMaskBrush.setEnabled(false);
+  normalMaskLayerId=null;
+  syncNormalMaskUI();
+}
+function enterNormalMaskBrush(mode='erase'){
+  if(!state.modelLoaded)return toast('请先导入模型。',true);
+  const layer=getSelectedNormalLayer();
+  if(!layer)return toast('请先在「图层」里选中一条法线图层。',true);
+  closeUvMaskSplit();
+  if(brush?.isActive())resetBrush();
+  leaveNormalBrush();
+  if(state.channel==='roughness'||state.channel==='metalness')leaveOrmMode();
+  clearWebRelay({unlock:true});
+  callScene('unlockView');syncLock();
+  if(!normalMaskBrush){
+    normalMaskBrush=createLayerMaskBrush({
+      host:$('#viewport'),
+      setOrbit:on=>scene.setOrbit(on),
+      onChange:syncNormalMaskUI,
+      onStroke:async({image,mode:strokeMode,aspect})=>{
+        const targetId=normalMaskLayerId||getSelectedNormalLayer()?.id;
+        if(!targetId)return;
+        await callScene('paintLayerMask',{layerId:targetId,image,mode:strokeMode,aspect});
+        refreshLayers();
+      },
+    });
+  }
+  normalMaskLayerId=layer.id;
+  normalMaskBrush.set({mode});
+  normalMaskBrush.setEnabled(true);
+  syncNormalMaskUI();
+  toast(mode==='erase'?'法线蒙版擦除模式：在衣服平面印花区涂刷即可抹平退回原法线；按住空格旋转视角。':'法线蒙版绘制模式：只刷出需要立体的刺绣或金属扣部位；按住空格旋转视角。');
+}
+function renderLnZonePills(layer){
+  const wrap=$('#lnZonePills'), btn=$('#lnZoneFilterBtn');
+  if(!wrap)return;
+  const zs=scene.getZones?.();
+  const show=Boolean(zoneFilterExpanded&&zs&&zs.length&&layer);
+  wrap.hidden=!show;
+  btn?.classList.toggle('active',show);
+  if(!show){wrap.innerHTML='';return;}
+  const selectedSet=new Set(Array.isArray(layer.maskZoneSelection)?layer.maskZoneSelection:zs.map(z=>z.index));
+  const seen={};
+  wrap.innerHTML=zs.map(v=>{
+    seen[v.label]=(seen[v.label]||0)+1;
+    const name=zs.filter(x=>x.label===v.label).length>1?`${v.label} ${seen[v.label]}`:v.label;
+    const checked=selectedSet.has(v.index);
+    return `<label class="ln-zone-pill${checked?' checked':''}" data-ln-zone="${v.index}" title="取消勾选即可抹平「${escapeHTML(name)}」区域的法线（占 ${Math.round(v.share*100)}%）"><input type="checkbox" ${checked?'checked':''} data-ln-zone-chk="${v.index}"><span class="ln-zone-swatch" style="background:${v.color}"></span><span>${escapeHTML(name)} ${Math.round(v.share*100)}%</span></label>`;
+  }).join('');
+  wrap.querySelectorAll('[data-ln-zone]').forEach(el=>{
+    const idx=Number(el.dataset.lnZone);
+    el.onmouseenter=()=>scene.highlightZone?.(idx);
+    el.onmouseleave=()=>scene.highlightZone?.(null);
+  });
+  wrap.querySelectorAll('[data-ln-zone-chk]').forEach(chk=>{
+    chk.onchange=async()=>{
+      const cur=getSelectedNormalLayer();if(!cur)return;
+      const allowed=[...wrap.querySelectorAll('[data-ln-zone-chk]:checked')].map(c=>Number(c.dataset.lnZoneChk));
+      await callScene('applyZonesToLayerMask',cur.id,allowed);
+      refreshLayers();
+      setLnStatus('材质过滤已应用',false);
+    };
+  });
+}
+if($('#lnMaskEraseBtn'))$('#lnMaskEraseBtn').onclick=()=>{
+  if(normalMaskBrush?.state?.enabled&&normalMaskBrush.state.mode==='erase')return leaveNormalMaskBrush();
+  enterNormalMaskBrush('erase');
+};
+if($('#lnMaskPaintOnlyBtn'))$('#lnMaskPaintOnlyBtn').onclick=async()=>{
+  const layer=getSelectedNormalLayer();
+  if(!layer)return toast('请先选中一个法线图层。',true);
+  if(normalMaskBrush?.state?.enabled&&normalMaskBrush.state.mode==='paint')return leaveNormalMaskBrush();
+  await callScene('fillLayerMask',layer.id,0);
+  refreshLayers();
+  enterNormalMaskBrush('paint');
+};
+if($('#lnZoneFilterBtn'))$('#lnZoneFilterBtn').onclick=()=>runTask('正在分析材质分区并过滤法线…',async()=>{
+  const layer=getSelectedNormalLayer();
+  if(!layer)return toast('请先选中一个法线图层。',true);
+  if(!scene.getZones?.()){
+    await callScene('computeZones',{count:6});
+    renderZones();
+    zoneFilterExpanded=true;
+  }else{
+    zoneFilterExpanded=!zoneFilterExpanded;
+  }
+  renderLnZonePills(layer);
+  if(zoneFilterExpanded)toast('悬停胶囊可高亮对应 3D 部位；取消勾选「布料/皮肤」即可把平面印花抹平。');
+});
+if($('#nmExit'))$('#nmExit').onclick=leaveNormalMaskBrush;
+if($('#nmErase'))$('#nmErase').onclick=()=>normalMaskBrush?.set({mode:'erase'});
+if($('#nmPaint'))$('#nmPaint').onclick=()=>normalMaskBrush?.set({mode:'paint'});
+const bindNmSlide=(id,outId,key,mapVal,fmt)=>$(id)&&($(id).oninput=e=>{const v=mapVal(Number(e.target.value));normalMaskBrush?.set({[key]:v});if($(outId))$(outId).textContent=fmt(v);});
+bindNmSlide('#nmSize','#nmSizeOut','size',v=>v,v=>String(Math.round(v)));
+bindNmSlide('#nmHard','#nmHardOut','hardness',v=>v/100,v=>`${Math.round(v*100)}%`);
+bindNmSlide('#nmFlow','#nmFlowOut','flow',v=>v/100,v=>`${Math.round(v*100)}%`);
+if($('#nmFillBlack'))$('#nmFillBlack').onclick=async()=>{const l=getSelectedNormalLayer();if(!l)return;await callScene('fillLayerMask',l.id,0);normalMaskBrush?.set({mode:'paint'});refreshLayers();};
+if($('#nmFillWhite'))$('#nmFillWhite').onclick=async()=>{const l=getSelectedNormalLayer();if(!l)return;await callScene('fillLayerMask',l.id,255);refreshLayers();};
+if($('#nmInvert'))$('#nmInvert').onclick=async()=>{const l=getSelectedNormalLayer();if(!l)return;await callScene('invertLayerMask',l.id);refreshLayers();};
+if($('#nmUndo'))$('#nmUndo').onclick=async()=>{const l=getSelectedNormalLayer();if(!l)return;if(!(await callScene('undoLayerMask',l.id)))toast('没有可撤销的蒙版操作。');else refreshLayers();};
+
+// ── 3D + 2D UV 双分屏法线局部蒙版精修 ───────────────────────────────────────────────
+function syncUvMaskSplitControls(){
+  const st=uvMaskEditor?.getState?.()||{tool:'island',mode:'erase',base:'color',showWire:true,size:44,hardness:0.35,flow:0.9};
+  $('#lnMaskUvSplitBtn')?.classList.toggle('active',uvMaskSplitOpen);
+  $('#uvToolIsland')?.classList.toggle('active',st.tool==='island');
+  $('#uvToolBrush')?.classList.toggle('active',st.tool==='brush');
+  $('#uvModeErase')?.classList.toggle('active',st.mode==='erase');
+  $('#uvModePaint')?.classList.toggle('active',st.mode==='paint');
+  $('#uvBaseColor')?.classList.toggle('active',st.base==='color');
+  $('#uvBaseNormal')?.classList.toggle('active',st.base==='normal');
+  if($('#uvShowWire'))$('#uvShowWire').checked=!!st.showWire;
+  if($('#uvBrushRow'))$('#uvBrushRow').hidden=st.tool!=='brush';
+  if($('#uvBrushSize')){$('#uvBrushSize').value=String(Math.round(st.size));if($('#uvBrushSizeOut'))$('#uvBrushSizeOut').textContent=String(Math.round(st.size));}
+  if($('#uvBrushHard')){$('#uvBrushHard').value=String(Math.round(st.hardness*100));if($('#uvBrushHardOut'))$('#uvBrushHardOut').textContent=`${Math.round(st.hardness*100)}%`;}
+  if($('#uvBrushFlow')){$('#uvBrushFlow').value=String(Math.round(st.flow*100));if($('#uvBrushFlowOut'))$('#uvBrushFlowOut').textContent=`${Math.round(st.flow*100)}%`;}
+}
+function closeUvMaskSplit(){
+  if(!uvMaskSplitOpen&&$('#uvMaskPane')?.hidden){$('#lnMaskUvSplitBtn')?.classList.remove('active');return;}
+  uvMaskSplitOpen=false;
+  if($('#uvMaskPane'))$('#uvMaskPane').hidden=true;
+  $('#viewportStage')?.classList.remove('split-uv');
+  $('.app-shell')?.classList.remove('uv-split-wide');
+  $('#lnMaskUvSplitBtn')?.classList.remove('active');
+  window.dispatchEvent(new Event('resize'));
+}
+function syncUvMaskSplit(){
+  if(!uvMaskSplitOpen){$('#lnMaskUvSplitBtn')?.classList.remove('active');return;}
+  const layer=getSelectedNormalLayer();
+  if(!state.modelLoaded||!layer){closeUvMaskSplit();return;}
+  const ctxData=scene.getLayerMaskUvContext?.(layer.id,uvMaskRecordKey);
+  if(!ctxData){closeUvMaskSplit();return;}
+  uvMaskRecordKey=ctxData.activeKey;
+  const sel=$('#uvMaskMaterial');
+  if(sel){
+    sel.hidden=ctxData.records.length<=1;
+    sel.innerHTML=ctxData.records.map(r=>`<option value="${escapeHTML(r.key)}">${escapeHTML(r.label)}</option>`).join('');
+    sel.value=ctxData.activeKey;
+  }
+  uvMaskEditor?.setContext(ctxData);
+  syncUvMaskSplitControls();
+}
+function openUvMaskSplit(){
+  if(!state.modelLoaded)return toast('请先导入模型。',true);
+  const layer=getSelectedNormalLayer();
+  if(!layer)return toast('请先在「图层」里选中一条法线图层。',true);
+  leaveNormalMaskBrush();
+  if(brush?.isActive())resetBrush();
+  leaveNormalBrush();
+  if(state.channel==='roughness'||state.channel==='metalness')leaveOrmMode();
+  clearWebRelay({unlock:true});
+  callScene('unlockView');syncLock();
+  if(!uvMaskEditor&&$('#uvMaskPane')&&$('#uvMaskCanvas')){
+    uvMaskEditor=createUvMaskEditor({
+      pane:$('#uvMaskPane'),
+      canvas:$('#uvMaskCanvas'),
+      tipEl:$('#uvIslandTip'),
+      onApplyIsland:async({layerId,recordKey,islandId,mode})=>{
+        await callScene('applyUvIslandToLayerMask',{layerId,recordKey,islandId,mode});
+        refreshLayers();
+        syncUvMaskSplit();
+        setLnStatus(mode==='erase'?'已擦除整块 UV 岛':'已恢复整块 UV 岛',false);
+      },
+      onPaintStroke:async({layerId,recordKey,points,radiusNorm,hardness,flow,mode})=>{
+        await callScene('paintLayerMask2D',{layerId,recordKey,points,radiusNorm,hardness,flow,mode});
+        refreshLayers();
+        syncUvMaskSplit();
+        setLnStatus(mode==='erase'?'2D 画笔已抹平':'2D 画笔已恢复',false);
+      },
+      onStateChange:()=>syncUvMaskSplitControls(),
+    });
+  }
+  uvMaskSplitOpen=true;
+  if($('#uvMaskPane'))$('#uvMaskPane').hidden=false;
+  $('#viewportStage')?.classList.add('split-uv');
+  $('.app-shell')?.classList.add('uv-split-wide');
+  syncUvMaskSplit();
+  window.dispatchEvent(new Event('resize'));
+  requestAnimationFrame(()=>uvMaskEditor?.render());
+  toast('已打开 3D + 2D UV 分屏精修：右侧点选整块 UV 岛或切换 2D 画笔精准抹平，左侧 3D 实时同步。');
+}
+if($('#lnMaskUvSplitBtn'))$('#lnMaskUvSplitBtn').onclick=()=>uvMaskSplitOpen?closeUvMaskSplit():openUvMaskSplit();
+if($('#nmUvSplitBtn'))$('#nmUvSplitBtn').onclick=openUvMaskSplit;
+if($('#uvMaskClose'))$('#uvMaskClose').onclick=closeUvMaskSplit;
+if($('#uvMaskMaterial'))$('#uvMaskMaterial').onchange=e=>{uvMaskRecordKey=e.target.value;syncUvMaskSplit();};
+if($('#uvBaseColor'))$('#uvBaseColor').onclick=()=>uvMaskEditor?.set({base:'color'});
+if($('#uvBaseNormal'))$('#uvBaseNormal').onclick=()=>uvMaskEditor?.set({base:'normal'});
+if($('#uvShowWire'))$('#uvShowWire').onchange=e=>uvMaskEditor?.set({showWire:e.target.checked});
+if($('#uvResetView'))$('#uvResetView').onclick=()=>uvMaskEditor?.resetView();
+if($('#uvToolIsland'))$('#uvToolIsland').onclick=()=>uvMaskEditor?.set({tool:'island'});
+if($('#uvToolBrush'))$('#uvToolBrush').onclick=()=>uvMaskEditor?.set({tool:'brush'});
+if($('#uvModeErase'))$('#uvModeErase').onclick=()=>uvMaskEditor?.set({mode:'erase'});
+if($('#uvModePaint'))$('#uvModePaint').onclick=()=>uvMaskEditor?.set({mode:'paint'});
+const bindUvSlide=(id,outId,key,mapVal,fmt)=>$(id)&&($(id).oninput=e=>{const v=mapVal(Number(e.target.value));uvMaskEditor?.set({[key]:v});if($(outId))$(outId).textContent=fmt(v);});
+bindUvSlide('#uvBrushSize','#uvBrushSizeOut','size',v=>v,v=>String(Math.round(v)));
+bindUvSlide('#uvBrushHard','#uvBrushHardOut','hardness',v=>v/100,v=>`${Math.round(v*100)}%`);
+bindUvSlide('#uvBrushFlow','#uvBrushFlowOut','flow',v=>v/100,v=>`${Math.round(v*100)}%`);
+if($('#uvFillBlack'))$('#uvFillBlack').onclick=async()=>{const l=getSelectedNormalLayer();if(!l)return;await callScene('fillLayerMask',l.id,0);uvMaskEditor?.set({mode:'paint'});refreshLayers();syncUvMaskSplit();};
+if($('#uvFillWhite'))$('#uvFillWhite').onclick=async()=>{const l=getSelectedNormalLayer();if(!l)return;await callScene('fillLayerMask',l.id,255);refreshLayers();syncUvMaskSplit();};
+if($('#uvInvert'))$('#uvInvert').onclick=async()=>{const l=getSelectedNormalLayer();if(!l)return;await callScene('invertLayerMask',l.id);refreshLayers();syncUvMaskSplit();};
+if($('#uvUndo'))$('#uvUndo').onclick=async()=>{const l=getSelectedNormalLayer();if(!l)return;if(!(await callScene('undoLayerMask',l.id)))toast('没有可撤销的蒙版操作。');else{refreshLayers();syncUvMaskSplit();}};
+
 refreshLayers();updateButtons();renderParts();syncCut();new ResizeObserver(updateFrame).observe($('#viewport'));updateFrame();
 
 $('#modelSelect').onchange=e=>{showModelFacts(e.target.value);$('#customModel').hidden=e.target.value!=='__custom';if(e.target.value!=='__custom')state.api.model=e.target.value;localStorage.setItem('texture-workbench-model',state.api.model);};
@@ -1192,7 +1944,7 @@ $('#modelSelect').onchange=e=>{showModelFacts(e.target.value);$('#customModel').
 const FRIENDLY={'gpt-image-2':'GPT Image 2 · 推荐','gpt-image-1.5':'GPT Image 1.5','gpt-image-1':'GPT Image 1','gpt-image-2.5-sunburst':'GPT Image 2.5 Sunburst','gpt-image-2.5-flare':'GPT Image 2.5 Flare','gemini-3-pro-image-preview':'Gemini 3 Pro · 1K · 较快','gemini-3.1-flash-image-preview':'Gemini 3.1 Flash · 1K','flux-kontext-pro':'Flux Kontext Pro · 1K','flux-kontext-max':'Flux Kontext Max · 1K'};
 const modelLabel=m=>FRIENDLY[m]||m;
 const MEASURED={'gpt-image-2':'默认推荐：使用 1024×1024 标准尺寸，人脸五官与参考图贴合更稳定。','gpt-image-1.5':'GPT Image 1.5，标准 1024×1024。','gpt-image-1':'GPT Image 1，标准 1024×1024。','gemini-3-pro-image-preview':'实测：返回 1024×1024，约 30 秒，轮廓基本贴合。','gemini-3.1-flash-image-preview':'实测：返回 1024×1024，会重画轮廓，不适合投射。','gpt-image-2.5-sunburst':'请求 1024×1024 或 2048×2048。','gpt-image-2.5-flare':'未实测。','flux-kontext-pro':'实测：返回 1024×1024，约 77 秒，偏柔。'};
-function showModelFacts(model){$('#modelFacts').textContent=MEASURED[model]||'请求尺寸只是参数，实际尺寸以返回图片为准。';}
+function showModelFacts(model){const txt=MEASURED[model]||'请求尺寸只是参数，实际尺寸以返回图片为准。';$('#modelFacts').textContent=txt;$('#modelFacts').title=txt;}
 async function refreshModels(){const button=$('#refreshModels');button.disabled=true;try{const r=await fetch('/api/models');const j=await r.json();if(!r.ok)throw Error(j.error||'模型列表读取失败');const filtered=(j.models||[]).filter(m=>!/seedream/i.test(m));const models=filtered.length?filtered:['gpt-image-2'];const current=localStorage.getItem('texture-workbench-model');$('#modelSelect').innerHTML=models.map(m=>`<option value="${escapeHTML(m)}">${escapeHTML(modelLabel(m))}</option>`).join('')+'<option value="__custom">手动输入模型名称…</option>';if(current&&models.includes(current))$('#modelSelect').value=current;else if(models.includes('gpt-image-2'))$('#modelSelect').value='gpt-image-2';else $('#modelSelect').value=models[0];state.api.model=$('#modelSelect').value;localStorage.setItem('texture-workbench-model',state.api.model);if(/^gpt-image/i.test(state.api.model)&&$('#apiSize').value.trim()==='4096x4096')$('#apiSize').value='1024x1024';showModelFacts(state.api.model);$('#customModel').hidden=true;}catch(e){toast(e.message,true);}finally{button.disabled=false;}}
 $('#refreshModels').onclick=refreshModels;
 fetch('/api/config').then(r=>r.json()).then(config=>{applyServerConfig(config);if(!config.configured){setTimeout(openAPI,600);return;}if(config.model)state.api.model=config.model;return refreshModels();}).catch(()=>applyServerConfig({configured:false}));
@@ -1206,6 +1958,8 @@ const RESTORE_GUARD_KEY='yingwen-restore-guard';
 async function applyLoadedSnapshot(snapshot){
   const {id,meta,blobs}=snapshot;
   draftState.restoring=true;
+  leaveNormalBrush?.();
+  leaveNormalMaskBrush?.();
   try{
     status('正在恢复存档进度…');
     restoredPartKeys.clear();
@@ -1238,6 +1992,24 @@ async function applyLoadedSnapshot(snapshot){
     const modeBtn=$(`[data-generation="${nextMode}"]`);
     if(modeBtn)activateWithin('[data-generation]',modeBtn);
     $('#generationHint').hidden=state.mode==='edits';
+    state.normalMode=ui.normalMode==='normal'?'normal':'height';
+    state.normalFromColorOnly=ui.normalFromColorOnly!==false;
+    if(ui.syncNormalPreset&&NORMAL_DETAIL_PRESETS[ui.syncNormalPreset]){
+      state.syncNormalPreset=ui.syncNormalPreset;
+      applyPresetButtons('#syncNormalPresets [data-sn-preset]','snPreset',state.syncNormalPreset);
+      if($('#syncNormalStrength'))$('#syncNormalStrength').value=String(NORMAL_DETAIL_PRESETS[state.syncNormalPreset].strength);
+      if($('#syncNormalStrengthVal'))$('#syncNormalStrengthVal').textContent=NORMAL_DETAIL_PRESETS[state.syncNormalPreset].strength.toFixed(1);
+    }
+    if(ui.uvNormalPreset&&NORMAL_DETAIL_PRESETS[ui.uvNormalPreset]){
+      state.uvNormalPreset=ui.uvNormalPreset;
+      applyPresetButtons('#uvNormalPresets [data-uv-preset]','uvPreset',state.uvNormalPreset);
+      if($('#normalStrength'))$('#normalStrength').value=String(NORMAL_DETAIL_PRESETS[state.uvNormalPreset].strength);
+      if($('#normalStrengthValue'))$('#normalStrengthValue').textContent=NORMAL_DETAIL_PRESETS[state.uvNormalPreset].strength.toFixed(1);
+    }
+    if(ui.heightSynth&&typeof ui.heightSynth==='object'){
+      state.heightSynth={...state.heightSynth,...ui.heightSynth};
+    }
+    syncNormalModeUI({rerenderRelay:false});
 
     const restoredRefs=[];
     for(const rMeta of meta.references||[]){
@@ -1258,8 +2030,8 @@ async function applyLoadedSnapshot(snapshot){
     if(modelRestored){
       state.modelLoaded=true;
       $('#orientBox').hidden=false;
-      $('#projectName').textContent=meta.model.name||'已恢复项目';
-      $('#modelLabel').textContent=meta.model.fileName||meta.model.name||'已恢复模型';
+      if(meta.model.name){$('#projectName').setAttribute('data-no-i18n','1');$('#projectName').textContent=meta.model.name;}else{$('#projectName').removeAttribute('data-no-i18n');$('#projectName').textContent='已恢复项目';}
+      if(meta.model.fileName||meta.model.name){$('#modelLabel').setAttribute('data-no-i18n','1');$('#modelLabel').textContent=meta.model.fileName||meta.model.name;}else{$('#modelLabel').removeAttribute('data-no-i18n');$('#modelLabel').textContent='已恢复模型';}
       const currentParts=scene.getAssemblyParts?.()||[];
       const metaParts=meta.model.parts||[];
       currentParts.forEach((cp,idx)=>{
@@ -1285,7 +2057,9 @@ async function applyLoadedSnapshot(snapshot){
       $('#orientBox').hidden=true;
       $('#assemblyBox').hidden=true;
       $('#partsBox').hidden=true;
+      $('#projectName').removeAttribute('data-no-i18n');
       $('#projectName').textContent='未导入模型';
+      $('#modelLabel').removeAttribute('data-no-i18n');
       $('#modelLabel').textContent='导入你的模型';
       state.selected=null;
       refreshLayers();

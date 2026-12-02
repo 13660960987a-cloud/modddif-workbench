@@ -29,7 +29,7 @@ export function startAutomation({ scene, state, callScene, loadSource, toast, bu
     finally { if (activeTask === current) activeTask = null; state.busy = false; }
   };
   const capabilities = {
-    guide: '/api/automation/guide', interface: 'window.__workbenchAuto', version: '1.6.2',
+    guide: '/api/automation/guide', interface: 'window.__workbenchAuto', version: '1.8.0',
     localOnly: true, paidOperations: ['generate-six', 'uv-refine'],
     localOperations: ['status', 'review-template', 'review-evaluate', 'capture-evidence', 'shade', 'ao', 'zones', 'export'],
     unsupported: ['HTTP automation queue', 'automatic vision scoring', 'automatic batch generation', 'direct GLB embedded-texture replacement'],

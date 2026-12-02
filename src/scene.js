@@ -9,7 +9,9 @@ import { bakeAO } from './ao-bake.js';
 import { mergeDetail } from './uv-refine.js';
 import { bakeVertexCurvature, normalMapCurvature, buildShadeCanvas, applyShade } from './shape-shade.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { bakeProjection, generateNormalMap, generateMicroNormalMap, gpuLimits, checkBakeSize, alignViewColors, accumulateView, accumulateMax, finishAccumulator } from './texture-engine.js';
+import { bakeProjection, gpuLimits, checkBakeSize, alignViewColors, accumulateView, accumulateMax, finishAccumulator } from './texture-engine.js';
+import { colorCanvasToAlignedNormalCanvas, flipNormalGreenPixels, sanitizeTangentNormalPixels, NORMAL_DETAIL_PRESETS } from './normal-detail.js';
+import { buildUvIslandMap, applyUvIslandMask, drawUvBrushMaskStroke } from './uv-islands.js';
 
 const canvasOf = size => Object.assign(document.createElement('canvas'), { width: size, height: size });
 const imageOf = url => new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = () => reject(new Error('无法读取图片，请使用 PNG、JPEG 或 WebP。')); image.src = url; });
@@ -307,15 +309,23 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   let assemblyParts = [];
   function registerObjectMeshes(obj, fallbackPrefix = '', assemblyId = null) {
     let added = 0;
+    const isUvDown = obj.userData?.workbenchUVDown ?? uvDown;
     obj.traverse(mesh => {
       if (!mesh.isMesh) return;
       if (fallbackPrefix && (!mesh.name || /^tripo_node_[0-9a-f-]{12,}$/i.test(mesh.name))) mesh.name = added ? `${fallbackPrefix}_${added + 1}` : fallbackPrefix;
       if (assemblyId) mesh.userData.assemblyId = assemblyId;
       if (mesh.geometry.attributes.uv && mesh.geometry.attributes.normal && !mesh.geometry.attributes.tangent && mesh.geometry.index) {
         mesh.geometry.computeTangents();
+        // glTF(uvDown) 中 computeTangents() 得到的副切线 B 指向 +v（向下），翻转 tangent.w 使 B 指向世界 +Y 与官方 glTF 规范一致
+        if (isUvDown && mesh.geometry.attributes.tangent) {
+          const tAttr = mesh.geometry.attributes.tangent;
+          for (let i = 0; i < tAttr.count; i++) tAttr.setW(i, -tAttr.getW(i));
+          tAttr.needsUpdate = true;
+        }
         const old = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         old.forEach(m => { if (m.normalScale?.y < 0) m.normalScale.y = Math.abs(m.normalScale.y); });
       }
+      mesh.userData.flipNormalScaleY = Boolean(isUvDown && !mesh.geometry.attributes.tangent);
       meshes.push(mesh); mesh.userData.workbenchMulti = Array.isArray(mesh.material);
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       mats.forEach((original, index) => {
@@ -665,7 +675,11 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         const ctx = canvas.getContext('2d');
         for (const layer of relevant) {
           const entry = layer.entries.find(e => e.key === record.key);
-          if (channel === 'normal' && layer.blend) { blendDetailNormal(ctx, entry.canvas, size, layer.opacity); continue; }
+          const gain = layer.normalGain ?? 1;
+          const invertXY = !!layer.invertXY;
+          const maskCanvas = channel === 'normal' ? (layer.maskEntries?.find(m => m.key === record.key)?.canvas || null) : null;
+          if (channel === 'normal' && layer.blend) { blendDetailNormal(ctx, entry.canvas, size, layer.opacity, { gain, invertXY, maskCanvas }); continue; }
+          if (channel === 'normal' && (gain !== 1 || invertXY || maskCanvas)) { drawAdjustedNormal(ctx, entry.canvas, size, layer.opacity, { gain, invertXY, maskCanvas }); continue; }
           ctx.globalAlpha = layer.opacity;
           ctx.drawImage(entry.canvas, 0, 0, size, size);
         }
@@ -686,7 +700,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         record[textureSlot].needsUpdate = true; record.material[materialSlot] = record[textureSlot];
         if (channel === 'color') record.material.color.set(0xffffff);
         if (channel === 'emissive') { record.material.emissive.set(0xffffff); record.material.emissiveIntensity = emissiveStrength; }
-        if (channel === 'normal') { record.material.normalMapType = THREE.TangentSpaceNormalMap; record.material.normalScale.set(normalStrength, normalStrength); }
+        if (channel === 'normal') { record.material.normalMapType = THREE.TangentSpaceNormalMap; record.material.normalScale.set(normalStrength, record.mesh.userData.flipNormalScaleY ? -normalStrength : normalStrength); }
         record.material.needsUpdate = true;
       }
     }
@@ -728,18 +742,41 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     c.width = c.height = 0;
     return url;
   }
-  function addLayer(entries, channel, name, blend = false, { sourceImage = null, sourceUrl = null } = {}) {
-    pushHistory();
+  function addLayer(entries, channel, name, blend = false, { sourceImage = null, sourceUrl = null, normalRecipe = null, replaceId = null, recordHistory = true } = {}) {
+    if (recordHistory) pushHistory();
     const thumb = sourceImage ? thumbnail(sourceImage, 128) : composeEntriesPreview(entries, 128);
-    layers.push({ id: crypto.randomUUID(), name, channel, visible: true, opacity: 1, blend, thumbnail: thumb, hasSource: !!sourceUrl, sourceUrl: sourceUrl || null, entries });
+    if (replaceId) {
+      const idx = layers.findIndex(l => l.id === replaceId);
+      if (idx >= 0) {
+        const prev = layers[idx];
+        const nextLayer = {
+          ...prev,
+          name: name || prev.name,
+          entries,
+          thumbnail: thumb,
+          hasSource: !!(sourceUrl || prev.sourceUrl),
+          sourceUrl: sourceUrl || prev.sourceUrl || null,
+          normalRecipe: normalRecipe !== undefined ? normalRecipe : (prev.normalRecipe || null),
+          maskEntries: prev.maskEntries || null,
+          maskUndo: prev.maskUndo || null,
+          maskZoneSelection: prev.maskZoneSelection || null,
+        };
+        layers = layers.map((l, i) => (i === idx ? nextLayer : l));
+        recompose({ channels: [channel] });
+        return nextLayer.id;
+      }
+    }
+    const id = crypto.randomUUID();
+    layers.push({ id, name, channel, visible: true, opacity: 1, blend, normalGain: 1, invertXY: false, normalRecipe: normalRecipe || null, thumbnail: thumb, hasSource: !!sourceUrl, sourceUrl: sourceUrl || null, entries });
     recompose({ channels: [channel] });
+    return id;
   }
   async function setTexture(url, options = {}) {
     const image = await imageOf(url); pending = { image, url, name: options.name || '导入图片', channel: options.channel || 'color' }; selectedChannel = pending.channel;
     notify(`图片已就绪：${image.naturalWidth} × ${image.naturalHeight}，调整视角后点击投射。`);
     return { width: image.naturalWidth, height: image.naturalHeight };
   }
-  async function project({ size = 4096, channel = selectedChannel, scale = 1, offsetX = 0, offsetY = 0, rotation = 0, flipY = false, normalSpace = 'tangent', projectionSnapshot = null, normalBlend = false, edgeFeather = 0 } = {}) {
+  async function project({ size = 4096, channel = selectedChannel, scale = 1, offsetX = 0, offsetY = 0, rotation = 0, flipY = false, normalSpace = 'tangent', projectionSnapshot = null, normalBlend = false, edgeFeather = 0, replaceId = null, normalRecipe = null, recordHistory = true } = {}) {
     if (!pending) throw new Error('请先上传或生成一张 PNG 图片。');if(projectionSnapshot?.modelId&&projectionSnapshot.modelId!==model.uuid)throw new Error('生成图片对应的模型已更换，请重新生成当前视角。');
     if (busy) throw new Error('正在处理贴图，请稍候。');
     checkBakeSize(renderer, size); ensureMemory(size, 'bake');
@@ -748,11 +785,12 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       await tick();
       // Use real materials to preserve material group indices in the UV baker.
       setRender('MAT');
-      const result = await bakeProjection({ renderer, meshes: bakeMeshes(projectionSnapshot), clipPlane: bakeClip(projectionSnapshot), camera: projectionSnapshot?.camera || camera, viewportAspect: projectionSnapshot?.aspect, image: pending.image, size, channel, scale, offsetX, offsetY, rotation, flipY, normalSpace, edgeFeather: edgeFeather || projectionSnapshot?.edgeFeather || 0 });
+      const result = await bakeProjection({ renderer, meshes: bakeMeshes(projectionSnapshot), clipPlane: bakeClip(projectionSnapshot), camera: projectionSnapshot?.camera || camera, viewportAspect: projectionSnapshot?.aspect, image: pending.image, size, channel, scale, offsetX, offsetY, rotation, flipY, uvDown, normalSpace, edgeFeather: edgeFeather || projectionSnapshot?.edgeFeather || 0 });
       const entries = result.map(e => ({ key: `${e.mesh.uuid}:${e.materialIndex}`, canvas: e.canvas }));
       if (!entries.length) throw new Error('没有可投射的 UV 网格。');
-      addLayer(entries, channel, `${channel === 'normal' ? '法线投射' : '颜色投射'} · ${pending.name}`, channel === 'normal' && normalBlend, { sourceImage: pending.image, sourceUrl: pending.url });
+      const layerId = addLayer(entries, channel, `${channel === 'normal' ? '法线投射' : '颜色投射'} · ${pending.name}`, channel === 'normal' && normalBlend, { sourceImage: pending.image, sourceUrl: pending.url, normalRecipe, replaceId, recordHistory });
       notify(`已烘焙 ${size} × ${size} ${channel === 'normal' ? '法线' : '颜色'}贴图，可旋转模型检查。`);
+      return layerId;
     } catch (error) { throw explainGPUError(error, size); } finally { busy = false; releaseControls(); setRender(previousMode); }
   }
   async function applyUV({ channel = selectedChannel, size = 4096, flipY = false } = {}) {
@@ -764,18 +802,51 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     if (!entries.length) throw new Error('模型没有 UV，请先展开 UV。');
     addLayer(entries, channel, `${channel === 'normal' ? '法线 UV' : '颜色 UV'} · ${pending.name}`, false, { sourceImage: pending.image, sourceUrl: pending.url }); notify('已按现有 UV 替换贴图。');
   }
-  async function generateNormal({ size = 4096, strength = 2, flipY = false } = {}) {
-    if (busy) throw new Error('请等当前操作完成。'); busy = true;
+  function resolveColorNormalParams(params, strengthFallback) {
+    const basePreset = NORMAL_DETAIL_PRESETS[params?.preset] || NORMAL_DETAIL_PRESETS.sculpt;
+    return {
+      ...basePreset,
+      ...(params || {}),
+      strength: Number(params?.strength ?? strengthFallback ?? basePreset.strength) || basePreset.strength,
+    };
+  }
+  async function buildColorUvNormalEntries(size, resolvedParams, fillNeutralPadding, flipY) {
+    const entries = [];
+    for (const record of records.filter(r => r.uv)) {
+      const source = canvasOf(size);
+      if (record.colorCanvas && layers.some(l => l.channel === 'color' && l.visible)) source.getContext('2d').drawImage(record.colorCanvas, 0, 0, size, size);
+      else drawOriginal(record, 'color', source);
+      const effectiveFlipY = Boolean(flipY) !== Boolean(uvDown);
+      const canvas = colorCanvasToAlignedNormalCanvas(source, {
+        size,
+        workSize: Math.min(4096, size),
+        fillNeutralPadding,
+        ...resolvedParams,
+        flipY: effectiveFlipY,
+      });
+      source.width = source.height = 0;
+      entries.push({ key: record.key, canvas });
+      await tick();
+    }
+    return entries;
+  }
+  async function generateNormal({ size = 4096, params = null, strength = 2.6, blend = true, flipY = false, replaceId = null, recordHistory = true } = {}) {
+    if (!model) throw new Error('请先导入模型。');
+    if (busy) throw new Error('请等当前操作完成。');
+    checkBakeSize(renderer, size); ensureMemory(size, 'bake');
+    busy = true;
     try {
-      const entries = [];
-      for (const record of records.filter(r => r.uv)) {
-        const source = canvasOf(size);
-        if (record.colorCanvas && layers.some(l => l.channel === 'color' && l.visible)) source.getContext('2d').drawImage(record.colorCanvas, 0, 0, size, size);
-        else drawOriginal(record, 'color', source);
-        const canvas = await generateNormalMap({ source, size, strength, flipY }); entries.push({ key: record.key, canvas });
-      }
+      const resolved = resolveColorNormalParams(params, strength);
+      const entries = await buildColorUvNormalEntries(size, resolved, !blend, flipY);
       if (!entries.length) throw new Error('当前模型没有可用 UV。');
-      addLayer(entries, 'normal', '由颜色亮度生成的法线'); notify('4K 法线图已生成并应用。可切换材质模式检查凹凸。');
+      const presetLabel = NORMAL_DETAIL_PRESETS[resolved.preset]?.label || '色法对齐';
+      const id = addLayer(entries, 'normal', `全模型对齐法线 · ${presetLabel}`, !!blend, {
+        replaceId,
+        recordHistory,
+        normalRecipe: { kind: 'uv-color', size, flipY: !!flipY, params: resolved },
+      });
+      notify(`4K 全模型色法对齐法线（${presetLabel}）已${blend ? ' RNM 叠加到原法线' : '替换'}，可在「图层」实时微调深浅。`);
+      return id;
     } finally { busy = false; }
   }
   /** 绕竖直 Y 轴旋转主模型（保持外层拼装坐标系始终与世界左右 X / 前后 Z 一致，避免校准朝向后镜像和位移错轴）。 */
@@ -804,30 +875,115 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     emit();
     return Math.round(THREE.MathUtils.radToDeg(target.rotation.y));
   }
-  /** 从当前合成颜色贴图提取高频微表面法线，以 RNM 方式叠加在原法线之上。 */
-  async function overlayMicroNormal({ size = 4096, strength = 1.6 } = {}) {
+  /** 从当前合成颜色贴图提取多尺度色法对齐法线，以 RNM 方式叠加在原法线之上。 */
+  async function overlayMicroNormal({ size = 4096, params = null, strength = 2.2 } = {}) {
     if (!model) throw new Error('请先导入模型。');
     if (busy) throw new Error('请等当前操作完成。');
     checkBakeSize(renderer, size); ensureMemory(size, 'bake');
     busy = true;
     try {
-      const entries = [];
-      for (const record of records.filter(r => r.uv)) {
-        const source = canvasOf(size);
-        if (record.colorCanvas && layers.some(l => l.channel === 'color' && l.visible)) source.getContext('2d').drawImage(record.colorCanvas, 0, 0, size, size);
-        else drawOriginal(record, 'color', source);
-        const canvas = await generateMicroNormalMap({ source, size, strength });
-        source.width = source.height = 0;
-        entries.push({ key: record.key, canvas });
-      }
+      const resolved = resolveColorNormalParams(params, strength);
+      const entries = await buildColorUvNormalEntries(size, resolved, false, false);
       if (!entries.length) throw new Error('当前模型没有可用 UV。');
-      pushHistory();
-      layers.push({ id: crypto.randomUUID(), name: '颜色微表面法线', channel: 'normal', visible: true, opacity: 0.85, blend: true, thumbnail: composeEntriesPreview(entries, 128), hasSource: false, sourceUrl: null, entries });
-      recompose({ channels: ['normal'] });
-      notify('已从当前颜色叠加高频微表面法线（保留原法线大结构）。');
+      const id = addLayer(entries, 'normal', '颜色微表面法线', true, {
+        normalRecipe: { kind: 'uv-color', size, flipY: false, params: resolved },
+      });
+      notify('已从当前颜色叠加色法对齐法线（保留原法线大结构）。');
+      return id;
     } finally { busy = false; }
   }
-  function getLayers() { return layers.map(({ entries, sourceUrl, ...layer }) => layer); }
+  /** 串行原地重烘焙基于视角的法线图层（支持先 1024px 实时预览再 4096px 精烘，绝不修改待投射图片 pending）。 */
+  async function reprojectNormalLayer(layerId, { imageUrl, size = 4096, params = null, recordHistory = false } = {}) {
+    while (busy) await tick();
+    if (!model) return null;
+    const layer = layers.find(x => x.id === layerId);
+    const recipe = layer?.normalRecipe;
+    if (!layer || !recipe || (recipe.kind !== 'projected-color' && recipe.kind !== 'projected-height')) return null;
+    const snap = recipe.snapshot || null;
+    if (snap?.modelId && snap.modelId !== model.uuid) return null;
+
+    const targetSize = Number(size) || recipe.size || 4096;
+    checkBakeSize(renderer, targetSize); ensureMemory(targetSize, 'bake');
+    busy = true; freezeControls(); const previousMode = renderMode;
+    try {
+      const nextUrl = imageUrl || layer.sourceUrl || recipe.sourceUrl;
+      const img = await imageOf(nextUrl);
+      setRender('MAT');
+      const tr = recipe.transform || {};
+      const result = await bakeProjection({
+        renderer,
+        meshes: bakeMeshes(snap),
+        clipPlane: bakeClip(snap),
+        camera: snap?.camera || camera,
+        viewportAspect: snap?.aspect,
+        image: img,
+        size: targetSize,
+        channel: 'normal',
+        scale: tr.scale ?? 1,
+        offsetX: tr.offsetX ?? 0,
+        offsetY: tr.offsetY ?? 0,
+        rotation: tr.rotation ?? 0,
+        flipY: false,
+        uvDown,
+        normalSpace: 'tangent',
+        edgeFeather: snap?.edgeFeather || 0,
+      });
+      const entries = result.map(e => ({ key: `${e.mesh.uuid}:${e.materialIndex}`, canvas: e.canvas }));
+      if (!entries.length) return null;
+      const nextRecipe = { ...recipe, params: { ...(recipe.params || {}), ...(params || {}) } };
+      addLayer(entries, 'normal', layer.name, layer.blend, {
+        sourceImage: img,
+        sourceUrl: nextUrl,
+        normalRecipe: nextRecipe,
+        replaceId: layer.id,
+        recordHistory,
+      });
+      return layer.id;
+    } finally {
+      busy = false;
+      releaseControls();
+      setRender(previousMode);
+    }
+  }
+  /** 串行原地重算全模型 UV 色法对齐法线图层（支持先 1024px 实时预览再 4096px 精烘）。 */
+  async function rebuildUvNormalLayer(layerId, { size = 4096, params = null, recordHistory = false } = {}) {
+    while (busy) await tick();
+    if (!model) return null;
+    const layer = layers.find(x => x.id === layerId);
+    const recipe = layer?.normalRecipe;
+    if (!layer || !recipe || recipe.kind !== 'uv-color') return null;
+
+    const targetSize = Number(size) || recipe.size || 4096;
+    checkBakeSize(renderer, targetSize); ensureMemory(targetSize, 'bake');
+    busy = true;
+    try {
+      const resolved = resolveColorNormalParams({ ...(recipe.params || {}), ...(params || {}) });
+      const entries = await buildColorUvNormalEntries(targetSize, resolved, !layer.blend, !!recipe.flipY);
+      if (!entries.length) return null;
+      const nextRecipe = { ...recipe, params: resolved };
+      const presetLabel = NORMAL_DETAIL_PRESETS[resolved.preset]?.label || '色法对齐';
+      const nextName = layer.name.startsWith('全模型对齐法线') ? `全模型对齐法线 · ${presetLabel}` : layer.name;
+      addLayer(entries, 'normal', nextName, layer.blend, {
+        normalRecipe: nextRecipe,
+        replaceId: layer.id,
+        recordHistory,
+      });
+      return layer.id;
+    } finally {
+      busy = false;
+    }
+  }
+  function getLayers() {
+    return layers.map(({ entries, maskEntries, maskUndo, sourceUrl, normalRecipe, ...layer }) => ({
+      ...layer,
+      normalGain: layer.normalGain ?? 1,
+      invertXY: !!layer.invertXY,
+      hasMask: !!maskEntries?.length,
+      maskZoneSelection: Array.isArray(layer.maskZoneSelection) ? [...layer.maskZoneSelection] : null,
+      maskUndoCount: maskUndo?.length || 0,
+      normalRecipe: normalRecipe ? { kind: normalRecipe.kind, size: normalRecipe.size || 4096, params: { ...(normalRecipe.params || {}) } } : null,
+    }));
+  }
   /** 生成指定图层的完整预览（投射源图与全部材质 UV 映射合成图）。 */
   function getLayerPreview(id, { size = 1024 } = {}) {
     const layer = layers.find(x => x.id === id);
@@ -841,7 +997,14 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       uvUrl: composeEntriesPreview(layer.entries, size),
     };
   }
-  function setLayer(id, changes) { const l = layers.find(x => x.id === id); if (!l) return; pushHistory(); Object.assign(l, changes); recompose({ channels: [l.channel] }); }
+  function setLayer(id, changes, { recordHistory = true } = {}) {
+    const idx = layers.findIndex(x => x.id === id);
+    if (idx < 0) return;
+    if (recordHistory) pushHistory();
+    const targetChannel = layers[idx].channel;
+    layers = layers.map((x, i) => (i === idx ? { ...x, ...changes } : x));
+    recompose({ channels: [targetChannel] });
+  }
   function deleteLayer(id) { const target = layers.find(l => l.id === id); pushHistory(); layers = layers.filter(l => l.id !== id); recompose({ channels: target ? [target.channel] : ['color', 'normal', 'emissive'] }); }
   function undo() { if (!history.length) return; redoStack.push(layers.map(l => ({ ...l }))); layers = history.pop(); recompose(); }
   function redo() { if (!redoStack.length) return; history.push(layers.map(l => ({ ...l }))); layers = redoStack.pop(); recompose(); }
@@ -948,7 +1111,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       setRender('MAT');
       for (const view of usable) {
         const image = await imageOf(view.image);
-        const result = await bakeProjection({ renderer, meshes: bakeMeshes(view.snapshot), clipPlane: bakeClip(view.snapshot), camera: view.snapshot.camera, viewportAspect: 1, image, size, channel, normalSpace: view.normalSpace || normalSpace, fade: [.15, .97], raw: true });
+        const result = await bakeProjection({ renderer, meshes: bakeMeshes(view.snapshot), clipPlane: bakeClip(view.snapshot), camera: view.snapshot.camera, viewportAspect: 1, image, size, channel, uvDown, normalSpace: view.normalSpace || normalSpace, fade: [.15, .97], raw: true });
         for (const e of result) {
           const key = `${e.mesh.uuid}:${e.materialIndex}`;
           let a = acc.get(key); if (!a) acc.set(key, a = { color: new Uint8ClampedArray(size * size * 4), weight: new Float32Array(size * size) });
@@ -974,17 +1137,62 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       return id;
     } catch (error) { throw explainGPUError(error, size); } finally { busy = false; setRender(previousMode); }
   }
-  // Reoriented normal mapping (RNM): detail normals bend the base normal instead of replacing it.
-  function blendDetailNormal(ctx, detailCanvas, size, opacity) {
+  /** 读取图层 UV 局部蒙版画布像素（返回 RGBA 数据，仅读取 Alpha 通道控制混合强度）。 */
+  function readMaskPixels(maskCanvas, size) {
+    if (!maskCanvas) return null;
+    const mc = canvasOf(size), mx = mc.getContext('2d');
+    mx.imageSmoothingEnabled = true;
+    mx.imageSmoothingQuality = 'high';
+    mx.drawImage(maskCanvas, 0, 0, size, size);
+    const data = mx.getImageData(0, 0, size, size).data;
+    mc.width = mc.height = 0;
+    return data;
+  }
+  /** 按图层深度倍率、凹凸反转与局部蒙版即时调整切线空间法线并覆盖合成（供非 RNM 法线层使用）。 */
+  function drawAdjustedNormal(ctx, detailCanvas, size, opacity, { gain = 1, invertXY = false, maskCanvas = null } = {}) {
+    const scaleXY = (invertXY ? -1 : 1) * Math.max(0.05, Number(gain) || 1);
+    const maskData = readMaskPixels(maskCanvas, size);
     const base = ctx.getImageData(0, 0, size, size), d = canvasOf(size), dx = d.getContext('2d');
     dx.drawImage(detailCanvas, 0, 0, size, size);
     const det = dx.getImageData(0, 0, size, size).data, b = base.data; d.width = d.height = 0;
     for (let p = 0; p < b.length; p += 4) {
-      const a = det[p + 3] / 255 * opacity; if (!a) continue;
-      const tx = b[p] / 127.5 - 1, ty = b[p + 1] / 127.5 - 1, tz = b[p + 2] / 127.5;          // base + (0,0,1)
-      const ux = -(det[p] / 127.5 - 1), uy = -(det[p + 1] / 127.5 - 1), uz = det[p + 2] / 127.5 - 1;
+      const ma = maskData ? maskData[p + 3] / 255 : 1;
+      const a = (det[p + 3] / 255) * ma * opacity; if (!a) continue;
+      let nx = (det[p] / 127.5 - 1) * scaleXY;
+      let ny = (det[p + 1] / 127.5 - 1) * scaleXY;
+      let nz = Math.max(1e-3, det[p + 2] / 127.5 - 1);
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      b[p] += ((nx + 1) * 127.5 - b[p]) * a;
+      b[p + 1] += ((ny + 1) * 127.5 - b[p + 1]) * a;
+      b[p + 2] += ((nz + 1) * 127.5 - b[p + 2]) * a;
+    }
+    ctx.putImageData(base, 0, 0);
+  }
+  // Reoriented normal mapping (RNM): detail normals bend the base normal instead of replacing it.
+  function blendDetailNormal(ctx, detailCanvas, size, opacity, { gain = 1, invertXY = false, maskCanvas = null } = {}) {
+    const scaleXY = (invertXY ? -1 : 1) * Math.max(0.05, Number(gain) || 1);
+    const adjust = scaleXY !== 1;
+    const maskData = readMaskPixels(maskCanvas, size);
+    const base = ctx.getImageData(0, 0, size, size), d = canvasOf(size), dx = d.getContext('2d');
+    dx.drawImage(detailCanvas, 0, 0, size, size);
+    const det = dx.getImageData(0, 0, size, size).data, b = base.data; d.width = d.height = 0;
+    for (let p = 0; p < b.length; p += 4) {
+      const ma = maskData ? maskData[p + 3] / 255 : 1;
+      const a = (det[p + 3] / 255) * ma * opacity; if (!a) continue;
+      const tx = b[p] / 127.5 - 1, ty = b[p + 1] / 127.5 - 1, tz = Math.max(0.1, b[p + 2] / 127.5);          // base + (0,0,1)
+      let ux, uy, uz;
+      if (adjust) {
+        let nx = (det[p] / 127.5 - 1) * scaleXY;
+        let ny = (det[p + 1] / 127.5 - 1) * scaleXY;
+        let nz = Math.max(1e-3, det[p + 2] / 127.5 - 1);
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        ux = -(nx / nl); uy = -(ny / nl); uz = nz / nl;
+      } else {
+        ux = -(det[p] / 127.5 - 1); uy = -(det[p + 1] / 127.5 - 1); uz = Math.max(1e-3, det[p + 2] / 127.5 - 1);
+      }
       const k = (tx * ux + ty * uy + tz * uz) / tz;
-      let rx = tx * k - ux, ry = ty * k - uy, rz = tz * k - uz; const l = Math.hypot(rx, ry, rz) || 1; rx /= l; ry /= l; rz /= l;
+      let rx = tx * k - ux, ry = ty * k - uy, rz = Math.max(0.08, tz * k - uz); const l = Math.hypot(rx, ry, rz) || 1; rx /= l; ry /= l; rz /= l;
       b[p] += ((rx + 1) * 127.5 - b[p]) * a; b[p + 1] += ((ry + 1) * 127.5 - b[p + 1]) * a; b[p + 2] += ((rz + 1) * 127.5 - b[p + 2]) * a;
     }
     ctx.putImageData(base, 0, 0);
@@ -1131,6 +1339,442 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     for (const r of records) { if (!r.ormPaint) continue; const d = r.ormPaint.data, ai = target === 'roughness' ? 2 : 3;
       for (let q = 0; q < d.length; q += 4) d[q + ai] = 0; }
     records.forEach(composeORM); setRender(renderMode); emit();
+  }
+  /** 将屏幕空间法线雕刻笔触投影到可见模型 UV，并以 RNM 不可变追加到雕刻法线图层（支持 ⌘Z 逐笔撤销与 4K 导出）。 */
+  async function paintNormal({ image, aspect, size = 4096, label = '法线雕刻' }) {
+    if (busy) return;
+    if (!model) throw new Error('请先导入模型。');
+    const usable = records.filter(r => r.uv); if (!usable.length) throw new Error('模型没有 UV。');
+    checkBakeSize(renderer, size); ensureMemory(size, 'bake');
+    busy = true; const previousMode = renderMode;
+    try {
+      const img = await imageOf(image);
+      camera.updateMatrixWorld(true);
+      setRender('MAT');
+      const res = await bakeProjection({ renderer, meshes: bakeMeshes(null), clipPlane: bakeClip(null), camera, viewportAspect: aspect, image: img, size, channel: 'normal', uvDown, normalSpace: 'tangent', fade: [.05, .25], raw: true });
+      const prevTop = layers.at(-1);
+      const canMerge = !!(prevTop?.isSculptLayer && prevTop.visible && prevTop.entries?.[0]?.canvas?.width === size);
+      const entryMap = new Map();
+      for (const e of res) {
+        entryMap.set(`${e.mesh.uuid}:${e.materialIndex}`, e.data.data);
+      }
+
+      const entries = [];
+      let paintedPixels = 0;
+      for (const r of usable) {
+        const prevCanvas = canMerge ? prevTop.entries.find(en => en.key === r.key)?.canvas : null;
+        const strokePixels = entryMap.get(r.key) || null;
+        if (!prevCanvas && !strokePixels) continue;
+
+        const c = canvasOf(size);
+        const ctx = c.getContext('2d');
+        if (prevCanvas) ctx.drawImage(prevCanvas, 0, 0, size, size);
+        if (strokePixels) {
+          const im = ctx.getImageData(0, 0, size, size);
+          const d = im.data;
+          for (let p = 0; p < d.length; p += 4) {
+            const sa = strokePixels[p + 3] / 255;
+            if (!sa) continue;
+            paintedPixels++;
+            const da = d[p + 3] / 255;
+            if (!da) {
+              d[p] = strokePixels[p];
+              d[p + 1] = strokePixels[p + 1];
+              d[p + 2] = strokePixels[p + 2];
+              d[p + 3] = strokePixels[p + 3];
+            } else {
+              // 既有雕刻像素上做 RNM 混合与标准 Over Alpha 累积，夹紧 rz 防止正半空间外黑斑
+              const tx = d[p] / 127.5 - 1, ty = d[p + 1] / 127.5 - 1, tz = Math.max(0.1, d[p + 2] / 127.5);
+              const ux = -(strokePixels[p] / 127.5 - 1), uy = -(strokePixels[p + 1] / 127.5 - 1), uz = Math.max(1e-3, strokePixels[p + 2] / 127.5 - 1);
+              const k = (tx * ux + ty * uy + tz * uz) / tz;
+              let rx = tx * k - ux, ry = ty * k - uy, rz = Math.max(0.08, tz * k - uz);
+              const l = Math.hypot(rx, ry, rz) || 1;
+              rx /= l; ry /= l; rz /= l;
+              d[p] += ((rx + 1) * 127.5 - d[p]) * sa;
+              d[p + 1] += ((ry + 1) * 127.5 - d[p + 1]) * sa;
+              d[p + 2] += ((rz + 1) * 127.5 - d[p + 2]) * sa;
+              d[p + 3] = Math.round(Math.min(1, da + sa * (1 - da)) * 255);
+            }
+          }
+          ctx.putImageData(im, 0, 0);
+        }
+        entries.push({ key: r.key, canvas: c });
+      }
+      if (!entries.length || !paintedPixels) return;
+
+      pushHistory();
+      const sculptLayer = {
+        id: canMerge ? prevTop.id : crypto.randomUUID(),
+        name: `3D 法线雕刻 · ${label}`,
+        channel: 'normal',
+        visible: true,
+        opacity: canMerge ? prevTop.opacity : 1,
+        blend: true,
+        normalGain: canMerge ? (prevTop.normalGain ?? 1) : 1,
+        invertXY: canMerge ? !!prevTop.invertXY : false,
+        isSculptLayer: true,
+        thumbnail: composeEntriesPreview(entries, 128),
+        hasSource: false,
+        sourceUrl: null,
+        entries,
+      };
+      if (canMerge) {
+        layers = [...layers.slice(0, -1), sculptLayer];
+      } else {
+        layers.push(sculptLayer);
+      }
+      recompose({ channels: ['normal'] });
+    } catch (error) { throw explainGPUError(error, size); } finally { busy = false; setRender(previousMode); }
+  }
+  function clearNormalPaint() {
+    if (!layers.some(l => l.isSculptLayer)) return false;
+    pushHistory();
+    layers = layers.filter(l => !l.isSculptLayer);
+    recompose({ channels: ['normal'] });
+    notify('已清除 3D 法线雕刻笔触。');
+    return true;
+  }
+
+  const NORMAL_MASK_SIZE = 1024;
+  /** 为法线图层初始化全白全显的 1K UV 局部蒙版画布集合。 */
+  function ensureLayerMaskEntries(layer) {
+    if (layer.maskEntries?.length) return layer.maskEntries;
+    const usable = records.filter(r => r.uv);
+    layer.maskEntries = usable.map(r => {
+      const c = canvasOf(NORMAL_MASK_SIZE);
+      const cx = c.getContext('2d');
+      cx.fillStyle = 'rgba(255,255,255,1)';
+      cx.fillRect(0, 0, NORMAL_MASK_SIZE, NORMAL_MASK_SIZE);
+      return { key: r.key, canvas: c };
+    });
+    return layer.maskEntries;
+  }
+  /** 压入法线局部蒙版撤销快照（最多保留 15 步）。 */
+  function pushLayerMaskUndo(layer) {
+    if (!layer.maskEntries?.length) return;
+    if (!layer.maskUndo) layer.maskUndo = [];
+    const snap = layer.maskEntries.map(e => ({
+      key: e.key,
+      data: e.canvas.getContext('2d').getImageData(0, 0, e.canvas.width, e.canvas.height).data.slice(),
+      width: e.canvas.width,
+      height: e.canvas.height,
+    }));
+    layer.maskUndo.push({ maskZoneSelection: layer.maskZoneSelection ? [...layer.maskZoneSelection] : null, snap });
+    if (layer.maskUndo.length > 15) layer.maskUndo.shift();
+  }
+  /** 将 3D 视口蒙版笔刷涂抹/擦除投影到目标法线图层的局部 UV 蒙版（非破坏性，只控制该法线层哪里立体、哪里抹平）。 */
+  async function paintLayerMask({ layerId, image, mode = 'erase', aspect }) {
+    if (busy) return false;
+    if (!model) throw new Error('请先导入模型。');
+    const layer = layers.find(l => l.id === layerId && l.channel === 'normal');
+    if (!layer) throw new Error('请先在右侧「图层」中选中一个法线图层。');
+    const usable = records.filter(r => r.uv);
+    if (!usable.length) throw new Error('模型没有 UV。');
+
+    busy = true;
+    try {
+      const img = await imageOf(image);
+      camera.updateMatrixWorld(true);
+      const res = await bakeProjection({
+        renderer,
+        meshes: bakeMeshes(null),
+        clipPlane: bakeClip(null),
+        camera,
+        viewportAspect: aspect,
+        image: img,
+        size: NORMAL_MASK_SIZE,
+        channel: 'color',
+        uvDown,
+        fade: [.05, .25],
+        raw: true,
+      });
+      ensureLayerMaskEntries(layer);
+      pushLayerMaskUndo(layer);
+
+      let touched = 0;
+      for (const e of res) {
+        const key = `${e.mesh.uuid}:${e.materialIndex}`;
+        const mEntry = layer.maskEntries.find(m => m.key === key);
+        if (!mEntry) continue;
+        const mctx = mEntry.canvas.getContext('2d');
+        const mImg = mctx.getImageData(0, 0, NORMAL_MASK_SIZE, NORMAL_MASK_SIZE);
+        const md = mImg.data;
+        const sd = e.data.data;
+        for (let q = 0; q < md.length; q += 4) {
+          const sa = sd[q + 3] / 255;
+          if (!sa) continue;
+          const prevA = md[q + 3];
+          md[q] = md[q + 1] = md[q + 2] = 255;
+          md[q + 3] = mode === 'erase'
+            ? Math.round(prevA * (1 - sa))
+            : Math.round(prevA + sa * (255 - prevA));
+          touched += 1;
+        }
+        mctx.putImageData(mImg, 0, 0);
+      }
+      if (touched) recompose({ channels: ['normal'] });
+      else emit();
+      return touched > 0;
+    } finally {
+      busy = false;
+    }
+  }
+  /** 一键将法线图层的局部蒙版全涂白（255=全显示）或全涂黑（0=全抹平，只刷局部）。 */
+  function fillLayerMask(layerId, value = 255) {
+    const layer = layers.find(l => l.id === layerId && l.channel === 'normal');
+    if (!layer) return false;
+    ensureLayerMaskEntries(layer);
+    pushLayerMaskUndo(layer);
+    layer.maskZoneSelection = null;
+    const alpha = Math.max(0, Math.min(255, Math.round(value))) / 255;
+    for (const e of layer.maskEntries) {
+      const ctx = e.canvas.getContext('2d');
+      ctx.clearRect(0, 0, e.canvas.width, e.canvas.height);
+      if (alpha > 0) {
+        ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+        ctx.fillRect(0, 0, e.canvas.width, e.canvas.height);
+      }
+    }
+    recompose({ channels: ['normal'] });
+    notify(alpha <= 0 ? '已将该法线层设为全平，请用画笔刷出需要立体的刺绣或金属部位。' : '已重置蒙版为全图显示。');
+    return true;
+  }
+  /** 反转法线图层当前局部蒙版（立体区与平区互换）。 */
+  function invertLayerMask(layerId) {
+    const layer = layers.find(l => l.id === layerId && l.channel === 'normal');
+    if (!layer) return false;
+    ensureLayerMaskEntries(layer);
+    pushLayerMaskUndo(layer);
+    layer.maskZoneSelection = null;
+    for (const e of layer.maskEntries) {
+      const ctx = e.canvas.getContext('2d');
+      const img = ctx.getImageData(0, 0, e.canvas.width, e.canvas.height);
+      const d = img.data;
+      for (let q = 0; q < d.length; q += 4) {
+        d[q] = d[q + 1] = d[q + 2] = 255;
+        d[q + 3] = 255 - d[q + 3];
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+    recompose({ channels: ['normal'] });
+    notify('已反转法线局部蒙版选区。');
+    return true;
+  }
+  /** 撤销上一步法线局部蒙版画笔或填充操作。 */
+  function undoLayerMask(layerId) {
+    const layer = layers.find(l => l.id === layerId && l.channel === 'normal');
+    const item = layer?.maskUndo?.pop();
+    if (!item) return false;
+    ensureLayerMaskEntries(layer);
+    layer.maskZoneSelection = item.maskZoneSelection ? [...item.maskZoneSelection] : null;
+    for (const s of item.snap) {
+      const e = layer.maskEntries.find(m => m.key === s.key);
+      if (!e) continue;
+      e.canvas.width = s.width;
+      e.canvas.height = s.height;
+      const ctx = e.canvas.getContext('2d');
+      ctx.putImageData(new ImageData(s.data, s.width, s.height), 0, 0);
+    }
+    recompose({ channels: ['normal'] });
+    notify('已撤销上一步蒙版调整。');
+    return true;
+  }
+  /** 根据模型颜色材质分区掩膜一键过滤法线生效区域（可保留金属扣/刺绣，跳过平面布料印花）。 */
+  function applyZonesToLayerMask(layerId, allowedIndices = null) {
+    const layer = layers.find(l => l.id === layerId && l.channel === 'normal');
+    if (!layer) throw new Error('请先选中一个法线图层。');
+    if (!zones) computeZones({ count: 6 });
+    if (!zones?.params?.length) throw new Error('未能分析出有效材质分区。');
+
+    const total = zones.params.length;
+    const allowedSet = new Set(
+      Array.isArray(allowedIndices)
+        ? allowedIndices.map(Number)
+        : zones.params.map((_, i) => i)
+    );
+    ensureLayerMaskEntries(layer);
+    pushLayerMaskUndo(layer);
+    layer.maskZoneSelection = [...allowedSet].filter(i => i >= 0 && i < total);
+
+    for (const r of records.filter(x => x.uv)) {
+      const mEntry = layer.maskEntries.find(m => m.key === r.key);
+      if (!mEntry) continue;
+      const zN = r.zoneSmall?.size || NORMAL_MASK_SIZE;
+      const zData = r.zoneSmall?.data;
+      const rawC = canvasOf(zN);
+      const rawCtx = rawC.getContext('2d');
+      const img = rawCtx.createImageData(zN, zN);
+      const d = img.data;
+      if (zData) {
+        for (let i = 0, q = 0; i < zData.length; i++, q += 4) {
+          const on = allowedSet.has(zData[i]);
+          d[q] = d[q + 1] = d[q + 2] = 255;
+          d[q + 3] = on ? 255 : 0;
+        }
+      } else {
+        d.fill(255);
+      }
+      rawCtx.putImageData(img, 0, 0);
+
+      // 对材质分区交界做 2px 轻柔羽化，避免陡峭台阶出现锯齿边界
+      const outCtx = mEntry.canvas.getContext('2d');
+      outCtx.save();
+      outCtx.clearRect(0, 0, NORMAL_MASK_SIZE, NORMAL_MASK_SIZE);
+      outCtx.filter = 'blur(2px)';
+      outCtx.drawImage(rawC, 0, 0, NORMAL_MASK_SIZE, NORMAL_MASK_SIZE);
+      outCtx.restore();
+      const sm = outCtx.getImageData(0, 0, NORMAL_MASK_SIZE, NORMAL_MASK_SIZE);
+      for (let q = 0; q < sm.data.length; q += 4) sm.data[q] = sm.data[q + 1] = sm.data[q + 2] = 255;
+      outCtx.putImageData(sm, 0, 0);
+      rawC.width = rawC.height = 0;
+    }
+
+    recompose({ channels: ['normal'] });
+    return getZones();
+  }
+  /** 为材质记录构建并懒缓存 1K 规格化 UV 网格线框透明画布。 */
+  function buildUvWireframeCanvas(record, size = NORMAL_MASK_SIZE) {
+    if (record.uvWireframeCanvas && record.uvWireframeCanvas.width === size) {
+      return record.uvWireframeCanvas;
+    }
+    const c = canvasOf(size);
+    const x = c.getContext('2d');
+    const g = record.mesh.geometry;
+    const uv = g.attributes.uv;
+    const idx = g.index;
+    if (uv) {
+      x.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+      x.lineWidth = 0.75;
+      x.beginPath();
+      const groups = g.groups.length
+        ? g.groups.filter(gr => gr.materialIndex === record.index)
+        : [{ start: 0, count: idx ? idx.count : uv.count }];
+      for (const gr of groups) {
+        for (let t = gr.start; t < gr.start + gr.count; t += 3) {
+          for (let k = 0; k < 3; k++) {
+            const v = idx ? idx.getX(t + k) : t + k;
+            const px = uv.getX(v) * size;
+            const py = (1 - uv.getY(v)) * size;
+            if (k) x.lineTo(px, py);
+            else x.moveTo(px, py);
+          }
+          x.closePath();
+        }
+      }
+      x.stroke();
+    }
+    record.uvWireframeCanvas = c;
+    return c;
+  }
+  /** 获取指定法线图层的 2D UV 蒙版编辑上下文（颜色/法线底图、当前蒙版、UV 线框与 UV 岛索引）。 */
+  function getLayerMaskUvContext(layerId, recordKey = null) {
+    if (!model) return null;
+    const layer = layers.find(l => l.id === layerId && l.channel === 'normal');
+    if (!layer) return null;
+    const usable = records.filter(r => r.uv);
+    if (!usable.length) return null;
+    ensureLayerMaskEntries(layer);
+    const activeRecord = (recordKey && usable.find(r => r.key === recordKey)) || usable[0];
+
+    if (!activeRecord.uvIslandData || activeRecord.uvIslandData.size !== NORMAL_MASK_SIZE) {
+      activeRecord.uvIslandData = buildUvIslandMap(activeRecord.mesh.geometry, activeRecord.index, NORMAL_MASK_SIZE);
+    }
+    const wireframeCanvas = buildUvWireframeCanvas(activeRecord, NORMAL_MASK_SIZE);
+
+    const colorSig = [
+      shadeOptions.on ? `${shadeOptions.opacity}:${shadeOptions.cavity}:${shadeOptions.edge}` : 'noShade',
+      ...layers.filter(l => l.channel === 'color' && l.visible && l.entries.some(e => e.key === activeRecord.key))
+        .map(l => `${l.id}:${l.opacity}`),
+    ].join('|');
+    if (!activeRecord.uvColorPreviewCanvas || activeRecord.uvColorPreviewSig !== colorSig) {
+      activeRecord.uvColorPreviewCanvas = colorSource(activeRecord, NORMAL_MASK_SIZE);
+      activeRecord.uvColorPreviewSig = colorSig;
+    }
+
+    if (!activeRecord.uvNormalPreviewCanvas || activeRecord.uvNormalPreviewCanvas.width !== NORMAL_MASK_SIZE) {
+      activeRecord.uvNormalPreviewCanvas = canvasOf(NORMAL_MASK_SIZE);
+    }
+    const normCtx = activeRecord.uvNormalPreviewCanvas.getContext('2d');
+    normCtx.clearRect(0, 0, NORMAL_MASK_SIZE, NORMAL_MASK_SIZE);
+    const hasNormLayers = activeRecord.normalCanvas && layers.some(l => l.channel === 'normal' && l.visible && l.entries.some(e => e.key === activeRecord.key));
+    if (hasNormLayers) {
+      normCtx.drawImage(activeRecord.normalCanvas, 0, 0, NORMAL_MASK_SIZE, NORMAL_MASK_SIZE);
+    } else {
+      drawOriginal(activeRecord, 'normal', activeRecord.uvNormalPreviewCanvas);
+    }
+
+    const maskCanvas = layer.maskEntries.find(m => m.key === activeRecord.key)?.canvas || null;
+    return {
+      layerId: layer.id,
+      uvDown,
+      records: usable.map((r, i) => ({
+        key: r.key,
+        label: r.material?.name || r.mesh?.name || `材质 ${i + 1}`,
+      })),
+      activeKey: activeRecord.key,
+      colorCanvas: activeRecord.uvColorPreviewCanvas,
+      normalCanvas: activeRecord.uvNormalPreviewCanvas,
+      maskCanvas,
+      wireframeCanvas,
+      islandData: activeRecord.uvIslandData,
+    };
+  }
+  /** 在 2D UV 空间内按 UV 岛编号整块擦除或恢复法线图层局部蒙版。 */
+  function applyUvIslandToLayerMask({ layerId, recordKey = null, islandId, mode = 'erase' } = {}) {
+    if (!model) throw new Error('请先导入模型。');
+    const layer = layers.find(l => l.id === layerId && l.channel === 'normal');
+    if (!layer) throw new Error('请先选中一个法线图层。');
+    const usable = records.filter(r => r.uv);
+    const record = (recordKey && usable.find(r => r.key === recordKey)) || usable[0];
+    if (!record) throw new Error('模型没有可用的 UV 材质。');
+    ensureLayerMaskEntries(layer);
+    if (!record.uvIslandData || record.uvIslandData.size !== NORMAL_MASK_SIZE) {
+      record.uvIslandData = buildUvIslandMap(record.mesh.geometry, record.index, NORMAL_MASK_SIZE);
+    }
+    const mEntry = layer.maskEntries.find(m => m.key === record.key);
+    if (!mEntry) return { changed: 0, islandId };
+    pushLayerMaskUndo(layer);
+    const mctx = mEntry.canvas.getContext('2d');
+    const img = mctx.getImageData(0, 0, NORMAL_MASK_SIZE, NORMAL_MASK_SIZE);
+    const changed = applyUvIslandMask(img.data, record.uvIslandData.map, Number(islandId), mode);
+    if (changed > 0) {
+      mctx.putImageData(img, 0, 0);
+      recompose({ channels: ['normal'] });
+    } else {
+      layer.maskUndo?.pop();
+    }
+    return { changed, islandId };
+  }
+  /** 将 2D UV 画布上的柔边笔触直接写入法线图层蒙版并实时同步 3D 模型。 */
+  function paintLayerMask2D({ layerId, recordKey = null, points = [], radiusNorm = 0.03, hardness = 0.35, flow = 0.85, mode = 'erase' } = {}) {
+    if (!model) throw new Error('请先导入模型。');
+    const layer = layers.find(l => l.id === layerId && l.channel === 'normal');
+    if (!layer) throw new Error('请先选中一个法线图层。');
+    if (!Array.isArray(points) || !points.length) return { touched: 0 };
+    const usable = records.filter(r => r.uv);
+    const record = (recordKey && usable.find(r => r.key === recordKey)) || usable[0];
+    if (!record) throw new Error('模型没有可用的 UV 材质。');
+    ensureLayerMaskEntries(layer);
+    const mEntry = layer.maskEntries.find(m => m.key === record.key);
+    if (!mEntry) return { touched: 0 };
+
+    const canonicalPoints = points.map(p => ({
+      x: Math.max(0, Math.min(NORMAL_MASK_SIZE, Number(p.u) * NORMAL_MASK_SIZE)),
+      y: Math.max(0, Math.min(NORMAL_MASK_SIZE, (uvDown ? (1 - Number(p.v)) : Number(p.v)) * NORMAL_MASK_SIZE)),
+    }));
+    const radius = Math.max(2, (Number(radiusNorm) || 0.03) * NORMAL_MASK_SIZE);
+
+    pushLayerMaskUndo(layer);
+    const mctx = mEntry.canvas.getContext('2d');
+    const img = mctx.getImageData(0, 0, NORMAL_MASK_SIZE, NORMAL_MASK_SIZE);
+    const touched = drawUvBrushMaskStroke(img.data, NORMAL_MASK_SIZE, canonicalPoints, { radius, hardness, flow, mode });
+    if (touched > 0) {
+      mctx.putImageData(img, 0, 0);
+      recompose({ channels: ['normal'] });
+    } else {
+      layer.maskUndo?.pop();
+    }
+    return { touched };
   }
   function setOrbit(on) { if (!viewLock) controls.enabled = on; }
   function setShadeOptions(patch) {
@@ -1383,10 +2027,11 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     return error;
   }
   renderer.domElement.addEventListener('webglcontextlost', event => { event.preventDefault(); notify('显卡上下文丢失（通常是显存不足）。请导出 GLB 保存当前成果，然后刷新页面。', true); });
-  async function exportTexture({ channel = selectedChannel, size = 4096 } = {}) {
+  async function exportTexture({ channel = selectedChannel, size = 4096, normalFormat = 'opengl' } = {}) {
     const usable = records.filter(r => r.uv);
     if (!usable.length) throw new Error('模型没有 UV。');
     checkBakeSize(renderer, size); ensureMemory(size, 'export');
+    const isDirectX = channel === 'normal' && normalFormat === 'directx';
     const sourceSizes = [];
     for (let i = 0; i < usable.length; i++) {
       const record = usable[i], canvas = canvasOf(size);
@@ -1403,13 +2048,21 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         ctx.putImageData(im, 0, 0);
       }
       if (uvDown) flipCanvas(canvas);
-      const saved = await saveCanvas(canvas, `${modelName}-${channel === 'roughness' ? 'Roughness' : channel === 'metalness' ? 'Metallic' : channel === 'emissive' ? 'Emissive' : channel === 'unityMS' ? 'MetallicSmoothness' : channel === 'unityAO' ? 'AO' : channel === 'orm' ? 'ORM' : channel === 'normal' ? 'Normal-OpenGL' : 'BaseColor'}-${usable.length > 1 ? `${i + 1}-` : ''}${size}.png`);
+      if (channel === 'normal') {
+        const im = ctx.getImageData(0, 0, size, size);
+        const fixed = sanitizeTangentNormalPixels(im.data);
+        if (isDirectX) flipNormalGreenPixels(im.data);
+        if (fixed > 0 || isDirectX) ctx.putImageData(im, 0, 0);
+      }
+      const normalSuffix = isDirectX ? 'Normal-DirectX' : 'Normal-OpenGL';
+      const saved = await saveCanvas(canvas, `${modelName}-${channel === 'roughness' ? 'Roughness' : channel === 'metalness' ? 'Metallic' : channel === 'emissive' ? 'Emissive' : channel === 'unityMS' ? 'MetallicSmoothness' : channel === 'unityAO' ? 'AO' : channel === 'orm' ? 'ORM' : channel === 'normal' ? normalSuffix : 'BaseColor'}-${usable.length > 1 ? `${i + 1}-` : ''}${size}.png`);
       canvas.width = canvas.height = 0;
       if (!saved) throw new Error(`${size}×${size} PNG 编码失败（通常是内存不足），请改用较低尺寸。`);
     }
     const smaller = sourceSizes.filter(v => v && v < size);
-    notify(smaller.length ? `已导出 ${size}×${size} PNG；其中图层烘焙于 ${Math.max(...smaller)}×${Math.max(...smaller)}，导出时已放大，没有新增细节。` : `已导出 ${usable.length} 张 ${size} × ${size} PNG。`, !!smaller.length);
-    return { size, sourceSizes };
+    const fmtHint = channel === 'normal' ? (isDirectX ? 'DirectX 法线（已翻转绿通道 · UE5 直用）' : 'OpenGL 法线（Blender / Unity 直用）') : `${size} × ${size} PNG`;
+    notify(smaller.length ? `已导出 ${size}×${size} ${channel === 'normal' ? (isDirectX ? 'DirectX ' : 'OpenGL ') : ''}PNG；其中图层烘焙于 ${Math.max(...smaller)}×${Math.max(...smaller)}，导出时已放大，没有新增细节。` : `已导出 ${usable.length} 张 ${size} × ${size} ${fmtHint}。`, !!smaller.length);
+    return { size, sourceSizes, normalFormat: channel === 'normal' ? (isDirectX ? 'directx' : 'opengl') : null };
   }
   async function exportGLB() {
     const mode = renderMode, savedCompare = compareOriginal;
@@ -1514,9 +2167,18 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       visible: l.visible !== false,
       opacity: l.opacity ?? 1,
       blend: !!l.blend,
+      normalGain: l.normalGain ?? 1,
+      invertXY: !!l.invertXY,
+      isSculptLayer: !!l.isSculptLayer,
       hasSource: !!l.hasSource,
       sourceUrl: l.sourceUrl || null,
+      maskZoneSelection: Array.isArray(l.maskZoneSelection) ? [...l.maskZoneSelection] : null,
       entries: (l.entries || []).map(e => {
+        const recordIdx = records.findIndex(r => r.key === e.key);
+        if (recordIdx < 0 || !e.canvas || !e.canvas.width || !e.canvas.height) return null;
+        return { recordIdx, width: e.canvas.width, height: e.canvas.height, canvas: e.canvas };
+      }).filter(Boolean),
+      maskEntries: (l.maskEntries || []).map(e => {
         const recordIdx = records.findIndex(r => r.key === e.key);
         if (recordIdx < 0 || !e.canvas || !e.canvas.width || !e.canvas.height) return null;
         return { recordIdx, width: e.canvas.width, height: e.canvas.height, canvas: e.canvas };
@@ -1650,6 +2312,14 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         sourceUrl = await blobToDataUrlInline(srcBlob);
         try { thumb = thumbnail(await imageOf(sourceUrl), 128); } catch { thumb = null; }
       }
+      const maskEntries = [];
+      for (const em of lm.maskEntries || []) {
+        const r = records[em.recordIdx];
+        const blob = em.blobKey ? blobsMap?.get?.(em.blobKey) : null;
+        if (!r || !blob) continue;
+        const canvas = await blobToCanvas(blob, em.width, em.height);
+        maskEntries.push({ key: r.key, canvas });
+      }
       restoredLayers.push({
         id: lm.id || crypto.randomUUID(),
         name: lm.name || '贴图图层',
@@ -1657,9 +2327,14 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         visible: lm.visible !== false,
         opacity: lm.opacity ?? 1,
         blend: !!lm.blend,
+        normalGain: lm.normalGain ?? 1,
+        invertXY: !!lm.invertXY,
+        isSculptLayer: !!lm.isSculptLayer,
         thumbnail: thumb || composeEntriesPreview(entries, 128),
         hasSource: !!sourceUrl,
         sourceUrl,
+        maskZoneSelection: Array.isArray(lm.maskZoneSelection) ? [...lm.maskZoneSelection] : null,
+        maskEntries: maskEntries.length ? maskEntries : null,
         entries,
       });
     }
@@ -1723,7 +2398,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         gap = hasGap(xs, b.min.x, b.max.x) || hasGap(zs, b.min.z, b.max.z);
       }
       return { humanoid: tall && gap }; },
-    getUVConvention: () => uvDown ? 'gltf' : 'opengl', transferHires, smoothNormals, bakeAOMap, computeZones, getZones, setZone, highlightZone, uvMatchScore, bakeShapeShade, setShadeOptions, getUvSources, applyUvRefine, paintORM, undoORMPaint, clearORMPaint, setOrbit, getRenderMode: () => renderMode, setCompareOriginal, isCompareOriginal: () => compareOriginal, setWireframeOverlay, isWireframeOverlay: () => wireframeOverlay, rotateModelY, setCurrentAsFront, overlayMicroNormal, hasShade: () => records.some(r => r.shadeCanvas), setORMOptions, getORMOptions: () => ({ ...ormOptions }),
+    getUVConvention: () => uvDown ? 'gltf' : 'opengl', transferHires, smoothNormals, bakeAOMap, computeZones, getZones, setZone, highlightZone, uvMatchScore, bakeShapeShade, setShadeOptions, getUvSources, applyUvRefine, paintORM, undoORMPaint, clearORMPaint, paintNormal, clearNormalPaint, paintLayerMask, fillLayerMask, invertLayerMask, undoLayerMask, applyZonesToLayerMask, getLayerMaskUvContext, applyUvIslandToLayerMask, paintLayerMask2D, reprojectNormalLayer, rebuildUvNormalLayer, getNormalRecipeSources: id => { const r = layers.find(x => x.id === id)?.normalRecipe; return r ? { sourceUrl: r.sourceUrl || null, maskUrl: r.maskUrl || null } : null; }, setOrbit, getRenderMode: () => renderMode, setCompareOriginal, isCompareOriginal: () => compareOriginal, setWireframeOverlay, isWireframeOverlay: () => wireframeOverlay, rotateModelY, setCurrentAsFront, overlayMicroNormal, hasShade: () => records.some(r => r.shadeCanvas), setORMOptions, getORMOptions: () => ({ ...ormOptions }),
     lockView, unlockView, isViewLocked: () => !!viewLock, setCut, getCut: () => cut && { ...cut }, getParts, setPartVisible, setPartLocked, soloPart, showAllParts, captureFaces, viewFrom, projectViews, faces: Object.keys(FACES), getFrameRect, memoryEstimate,
     getGpuLimits: () => gpuLimits(renderer),
     getCompositeSizes: () => records.map(r => ({ key: r.key, color: r.colorCanvas?.width || null, normal: r.normalCanvas?.width || null })),
@@ -1739,7 +2414,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     setEnv: type => { key.color.set(type === 'warm' ? 0xffba7a : type === 'cool' ? 0xb6d8ff : 0xffeee2); fill.color.set(type === 'warm' ? 0xaa8899 : 0x9dbdff); },
     setEmissiveStrength: value => { emissiveStrength = value; records.forEach(r => { if (r.material.emissiveMap === r.emissiveTexture && r.emissiveTexture) r.material.emissiveIntensity = value; }); },
     hasEmissive: () => layers.some(l => l.channel === 'emissive' && l.visible),
-    setNormalStrength: value => { normalStrength = value; records.forEach(r => r.material.normalScale?.set(value, value)); setRender(renderMode); },
+    setNormalStrength: value => { normalStrength = value; records.forEach(r => r.material.normalScale?.set(value, r.mesh.userData.flipNormalScaleY ? -value : value)); setRender(renderMode); },
     getModelInfo: () => {
       const triOf = m => Math.round((m.geometry.index?.count ?? m.geometry.attributes.position?.count ?? 0) / 3);
       const vertOf = m => m.geometry.attributes.position?.count || 0;

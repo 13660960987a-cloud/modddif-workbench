@@ -65,9 +65,41 @@ test('buildWebRelayPrompt 生成网页端上传顺序说明、主参考优先级
   assert.match(normalCloseupPrompt, /CLOSE-UP/);
   assert.match(normalCloseupPrompt, /RGB\(128,128,255\)/);
 
+  const normalHeightPrompt = buildWebRelayPrompt({
+    channel: 'normal',
+    normalMode: 'height',
+    references: [{ role: 'front' }],
+  });
+  assert.match(normalHeightPrompt, /GRAYSCALE HEIGHT \/ BUMP RELIEF MAP/);
+  assert.match(normalHeightPrompt, /COLOR-TO-RELIEF REGISTRATION/);
+  assert.match(normalHeightPrompt, /Pure white \(#FFFFFF\) represents raised carvings/);
+  assert.match(normalHeightPrompt, /ignore flat paint color differences/);
+  assert.match(normalHeightPrompt, /TRUE TRANSPARENT BACKGROUND/);
+
   const emissivePrompt = buildWebRelayPrompt({
     channel: 'emissive',
     references: [{ role: 'auto' }],
   });
   assert.match(emissivePrompt, /#000000/);
+
+  // 已上色贴图 → AI 语义高度图接力模式：仅发图 1 且提示词不含不存在的 Image 2
+  const fromColorItems = buildWebRelayItems({
+    viewportImage: 'data:image/png;base64,coloredView',
+    transparentViewport: true,
+    references: [],
+    fromColorMap: true,
+  });
+  assert.equal(fromColorItems.length, 1);
+  assert.equal(fromColorItems[0].badge, '图 1 · 已上色颜色基准');
+  assert.match(fromColorItems[0].title, /已上色透明底颜色视图/);
+
+  const fromColorPrompt = buildWebRelayPrompt({
+    channel: 'normal',
+    normalMode: 'height',
+    references: [],
+    fromColorMap: true,
+  });
+  assert.match(fromColorPrompt, /COLOR-MAP-TO-HEIGHT CONVERTER/);
+  assert.match(fromColorPrompt, /STRICT PIGMENT SEPARATION/);
+  assert.doesNotMatch(fromColorPrompt, /\bImage 2\b/);
 });

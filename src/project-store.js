@@ -45,6 +45,9 @@ export function extractReferencedBlobKeys(meta) {
     for (const entry of layer?.entries || []) {
       if (entry?.blobKey) keys.add(entry.blobKey);
     }
+    for (const entry of layer?.maskEntries || []) {
+      if (entry?.blobKey) keys.add(entry.blobKey);
+    }
   }
   if (meta.pendingSources && typeof meta.pendingSources === 'object') {
     for (const pending of Object.values(meta.pendingSources)) {
