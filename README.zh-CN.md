@@ -1,16 +1,32 @@
 [English](README.md) | **简体中文** | [Full English Tutorial](docs/TUTORIAL_EN.md) | [X Launch Kit](docs/SOCIAL_LAUNCH_X.md)
 
-# 映纹工坊（Yingwen Workbench）· 4K 3D PBR 贴图精修工作台
+# 映纹工坊（Yingwen Workbench）· 多视角投影与 4K PBR 贴图精修工作台
 
-给带 UV 的 3D 模型一键生成与精修真 4K PBR 贴图的开源本地工具。尤其针对 `Tripo3D`、`Meshy` 等 AI 生成模型常见的**贴图糊化、光影烘焙残留、缺少高精度凹凸纹理**问题，提供从 **6 视角 / 免 API 网页接力重绘 BaseColor → 原生 `4096×4096` 色法对齐多频法线合成 → 3D + 2D UV 分屏点岛局部蒙版 → PBR 材质分区 / Cycles 级 AO / UE5 & Unity & Blender 一键导出** 的完整闭环。
+面向带 UV 的 3D 模型（`Tripo3D`、`Meshy`、`Rodin` 或三维扫描）的开源本地 **多视角投影 + 4K PBR 贴图/法线精修工作台**（定位为轻量本地化 Mari / ZapLink 工作流）。通过 **多视角 / 免 API 网页接力重绘 BaseColor → 双法线掠射角防拉丝门控与斜 45° 补投 → 原生 `4096×4096` 色法对齐多频法线合成 → 3D + 2D UV 分屏点岛蒙版 → PBR 分材质 / AO / UE5 & Unity & Blender 一键导出**，帮独立开发者与美术在几分钟内把 AI 模糊贴图修到可进引擎的 4K 规格。
 
 ![三阶段实测对比：Tripo 原生 4K → 映纹 4K BaseColor → 映纹真 4K 法线](docs/images/16-cycles-3stage-hero-en.png)
 
-> **v1.8.0 重大更新**：
+> **v1.8.1 最新升级（双法线防拉丝 + 斜 45° 补投）**：
+> - **双法线掠射角防拉丝保护（`严格 60° / 标准 68° / 宽松 80°`）**：结合平滑顶点法线与逐片元真实三角形几何面法线（`cross(dFdx(P), dFdy(P))`），严防单正视角强投在额头深槽、眉弓侧壁产生斜纹拉丝（黑角面具 `严格 60°` 实测拦截 `2,820,538 px / 16.81% UV` 陡坡区）。
+> - **新增 4 个水平斜 45° 补投视角 + `a^6` 主导融合**：支持 `正视 / 前左45° / 前右45°` 一键切镜补投及 `6 正面 / + 前斜 45° / 8 面环绕` 多视角合批，`facing^6` 权重让正对陡坡的 45° 视角以 `>20:1` 优势接管，在 **纯 Unlit Albedo** 与 **极端侧光重照** 下均无接缝拉丝。
+>
+> ![黑角面具额头眉弓绿圈处 Cycles 四格对比](docs/images/22-grazing-brow-closeup-4way.png)
+>
+> ![Cycles 九宫格实证：防拉丝保护 + 斜45°补投 + Unlit 纯颜色 + 极端侧光重照](docs/images/21-grazing-guard-diag45-compare.png)
+
+> **v1.8.0 核心特性一览**：
 > 1. **四语言原生支持**：内置 **`简体中文 / English / 日本語 / 한국어`** 顶栏一键无刷新切换，并支持 `?lang=en` / 浏览器语言自动识别。
 > 2. **真 4K 原生直算法线 + 正半球合规兜底**：放开 `4096×4096` 全分辨率多频法线提取与实时预览微调（支持 `Sculpt / Cloth / Metal / Relief` 预设），自动剔除彩绘色块假边与底图负 Z (`B<128`) 异常像素，一键导出 **OpenGL (`+Y` Blender/Unity)** 与 **DirectX (`-Y` UE5)** 法线。
 > 3. **3D + 2D UV 双视口分屏点岛精修**：左侧 3D 实时看光影，右侧 2D UV 贴图鼠标悬停识别 UV 岛，点选即可瞬间抹平纯平面布料印花同时 **0% 误伤** 相邻皮腰带、布袋子与铜扣浮雕，并支持 2D/3D 柔边画笔精修。
 > 4. **免 API 网页接力 & 本地多快照**：无需配置任何 API 密钥，可直接用 `ChatGPT` / `Gemini` 网页会员出透明底 PNG 并自动对齐轮廓（IoU 实测 `79% → 95%`）烘焙到 4K UV；IndexedDB 自动保存多达 10 条同模型共享存储的历史版本快照。
+
+---
+
+## 原理说明与已知边界（实事求是）
+
+- **工具定位**：映纹工坊主打的是**多视角 2D 相机投影对齐 + 信号驱动多频法线提取与 PBR 分区精修**，并非从零做原生 3D 高模雕刻/重建。
+- **使用建议**：单一正视图不可能凭空生成侧壁深槽几何信息；遇到面具、雕像等陡峭深槽时，推荐开启 **`严格 60°` / `标准 68°` 防拉丝保护**并配合 **`前左45° / 前右45°`** 补投，投射后按 `U` 切到「纯颜色」并拖动「灯光方向」旋转主光检查，避免残余光照穿帮。
+- **UV 限制**：存在重叠或镜像 UV 的模型无法分开独立绘制。
 
 ---
 
@@ -71,7 +87,7 @@
 
 ## 下载安装（开箱即用，零依赖）
 
-到右侧 [Releases (v1.8.0)](https://github.com/13660960987a-cloud/modddif-workbench/releases/tag/v1.8.0) 下载对应系统安装包，内置独立运行时，**无需预先安装 Node.js 或 Python**：
+到右侧 [Releases (v1.8.1)](https://github.com/13660960987a-cloud/modddif-workbench/releases/tag/v1.8.1) 下载对应系统安装包，内置独立运行时，**无需预先安装 Node.js 或 Python**：
 
 | 系统平台 | 安装包名称 | 打开方式 |
 |---|---|---|
@@ -120,7 +136,7 @@
 ```sh
 npm install
 npm run dev                # 前端 http://127.0.0.1:5173 ，本地代理 :8787
-npm test                   # 运行全部 71 项单元测试
+npm test                   # 运行全部 73 项单元测试
 npm run build              # Vite 生产构建到 dist/
 node scripts/package.mjs   # 打包 Mac arm64 / Mac x64 / Windows x64 安装包到 packages/
 ```

@@ -1,14 +1,14 @@
 [**← Back to Main README**](../README.md) | [简体中文说明](../README.zh-CN.md) | [X Launch Kit](SOCIAL_LAUNCH_X.md)
 
-# Yingwen Workbench `v1.8.0` — Complete English Step-by-Step Tutorial
+# Yingwen Workbench `v1.8.1` — Complete English Step-by-Step Tutorial
 
-This guide walks you through upgrading any UV-mapped `GLB / OBJ / FBX` asset (e.g., from `Tripo3D`, `Meshy`, or 3D scans) into crisp **4096×4096 PBR textures** ready for **Unreal Engine 5**, **Blender**, and **Unity URP**.
+This guide walks you through upgrading any UV-mapped `GLB / OBJ / FBX` asset (e.g., from `Tripo3D`, `Meshy`, or 3D scans) into crisp **4096×4096 PBR textures** via multi-view camera projection, grazing-angle protection, and local normal refinement — ready for **Unreal Engine 5**, **Blender**, and **Unity URP**.
 
 ---
 
 ## 0. Installation & Language Setup
 
-1. **Download Prebuilt Release (`v1.8.0`)**:
+1. **Download Prebuilt Release (`v1.8.1`)**:
    - macOS Apple Silicon (M1–M4): `YingwenWorkbench-mac-arm64.zip` → unzip → **Right-click** `.app` → **Open** (required once on unsigned macOS builds).
    - macOS Intel: `YingwenWorkbench-mac-x64.zip` → same right-click open.
    - Windows 10/11: `YingwenWorkbench-win-x64.zip` → unzip → run `Start-Yingwen-Workbench.bat` (click *More info → Run anyway* if SmartScreen prompts).
@@ -47,11 +47,26 @@ This guide walks you through upgrading any UV-mapped `GLB / OBJ / FBX` asset (e.
 
 ![Auto Silhouette Alignment 79% to 95% IoU & Transparent PNG Detection](images/12-mask-auto-align.png)
 
-### Option B: Direct API Mode (6-View Batch + Single-View Closeup)
+### Option B: Direct API Mode (6 Ortho / `+ Front 45°` / `8 Orbit` + Closeup)
 
 1. Click **API Settings** (top right) and enter your OpenAI-compatible `Base URL` and `API Key` (stored locally on your machine only).
-2. Click **Generate 6 Views** to project all 6 canonical angles and automatically remove lighting shading.
+2. Expand **Select Multi-View Angles (incl. 45° Anti-Stretch)** and pick `6 Ortho`, `+ Front 45°`, or `8 Orbit` depending on geometry complexity, then click **Generate 6 Views**.
 3. Rotate to high-detail regions (face, relief carvings, weapon inscriptions), check **Closeup Crop**, zoom until the target fills the frame, and click **Generate Current View**. Projection edges automatically feather cleanly.
+
+### Preventing Grazing-Angle Smearing on Steep Grooves (`v1.8.1`)
+
+When projecting a 2D image onto curved reliefs or brow/forehead crevices, single head-on projections naturally smear where surfaces slope steeply away from the camera:
+
+1. Above **Project & Bake to UV**, pick a **Grazing Angle Guard** level:
+   - **`Strict 60°`**: blocks all surfaces steeper than `60°` (checked against both smooth vertex normals and per-fragment geometric face normals). Recommended for sculpted masks & deep reliefs when paired with diagonal fill views.
+   - **`Standard 68°`** *(default)*: balanced guard for everyday assets.
+   - **`Relaxed 80°`**: legacy wide projection for quick single-view rough fills.
+2. Under **Model & Orientation**, click **`Front-L 45°`** or **`Front-R 45°`** for instant three-quarter oblique views in Zero-API Relay mode. Overlapping angles blend with `facing^6` dominance so the sharpest head-on view owns each groove.
+3. Press **`U` (Unlit)** and drag **Light Angle** to verify both pure albedo and side grazing relighting show zero ghost seams.
+
+![4-Way Macro Cycles Comparison on Forehead Crevices](images/22-grazing-brow-closeup-4way.png)
+
+![3x3 Cycles Proof: Grazing Guard, Diagonal 45° Fill, Pure Unlit Albedo & Side Relight](images/21-grazing-guard-diag45-compare.png)
 
 ---
 

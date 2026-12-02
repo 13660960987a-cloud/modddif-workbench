@@ -625,3 +625,12 @@ input[type=range]:disabled{opacity:.35}
 .top-actions{margin-left:0;gap:7px;flex-shrink:0}
 .ln-tune-head span:first-child{white-space:nowrap;font-size:11.5px}
 .ln-mask-actions button{white-space:normal;line-height:1.25;min-height:28px;height:auto;padding:4px 6px;font-size:10.5px}
+
+/* ── 防拉丝保护档位 & 斜 45° 补投快捷栏 ─────────────────────────────────────────── */
+.face-quick-presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:7px 0 4px}
+.face-quick-presets button{margin:0;width:100%;font-size:10.5px;padding:4px 2px}
+.orient-diag-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-top:6px}
+.orient-diag-row button{margin:0;width:100%;font-size:10.5px;padding:4px 2px}
+.grazing-guard-row{margin:8px 0 6px;padding:7px 8px;border:1px solid #262c32;border-radius:6px;background:#14171a}
+.grazing-label{display:block;font-size:10.5px;color:#aeb7bd;margin-bottom:4px}
+.grazing-pills{grid-template-columns:repeat(3,minmax(0,1fr));margin:0}

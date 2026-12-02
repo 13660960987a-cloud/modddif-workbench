@@ -77,6 +77,11 @@ const SUB_TERMS = {
     '已启用蒙版': 'Mask Active',
     '法线 · 黑白高度图': 'Normal · B&W Height Map',
     '法线 · RGB法线': 'Normal · RGB Normal',
+    '正视': 'Front',
+    '前左45°': 'Front-Left 45°',
+    '前右45°': 'Front-Right 45°',
+    '后左45°': 'Back-Left 45°',
+    '后右45°': 'Back-Right 45°',
   },
   ja: {
     '通用雕刻': '彫刻全般',
@@ -149,6 +154,11 @@ const SUB_TERMS = {
     '已启用蒙版': 'マスク有効',
     '法线 · 黑白高度图': 'ノーマル · 白黒ハイトマップ',
     '法线 · RGB法线': 'ノーマル · RGBノーマル',
+    '正视': '正面',
+    '前左45°': '前左 45°',
+    '前右45°': '前右 45°',
+    '后左45°': '後左 45°',
+    '后右45°': '後右 45°',
   },
   ko: {
     '通用雕刻': '범용 조각',
@@ -221,6 +231,11 @@ const SUB_TERMS = {
     '已启用蒙版': '마스크 활성',
     '法线 · 黑白高度图': '노멀 · 흑백 하이트맵',
     '法线 · RGB法线': '노멀 · RGB 노멀',
+    '正视': '정면',
+    '前左45°': '전좌 45°',
+    '前右45°': '전우 45°',
+    '后左45°': '후좌 45°',
+    '后右45°': '후우 45°',
   },
 };
 
@@ -1128,6 +1143,27 @@ const EXACT_ROWS = [
   ['回图后会自动识别原生透明 PNG，按 3D 轮廓对齐并合成为切线空间多频法线；可在右侧调各频段强弱或用画笔仅刷雕刻区，投射时自动 RNM 叠回原法线。', 'Auto-detects native transparent PNGs, aligns to the 3D silhouette, and synthesizes multi-frequency tangent normals. Tune band strengths on the right or mask with brushes before RNM projection.', '透過PNGを自動認識して3D輪郭に整列し、接線空間のマルチ周波数ノーマルを合成します。右側で各帯域の強弱調整やブラシでの限定適用後、RNM合成で元法線へ戻せます。', '네이티브 투명 PNG를 자동 인식해 3D 윤곽에 정렬하고 탄젠트 공간 다중 주파수 노멀을 합성합니다. 오른쪽에서 대역별 강도를 조절하거나 브러시로 조각 영역만 칠한 뒤 RNM으로 합성하세요.'],
   ['已启用「基于当前已上色贴图生成」：仅发送图 1 已上色透明底视角图转语义高度图，不发送概念参考图防止带偏。', '"Generate from current Base Color" active: sends only Image 1 (colored transparent view) to build a semantic height map, avoiding concept ref drift.', '「現在のカラーから生成」有効：画像1の透過カラービューのみを送信してハイトマップ化し、参照画によるズレを防ぎます。', '"현재 베이스 컬러 기반 생성" 활성: 이미지 1(채색된 투명 뷰)만 전송하여 시맨틱 하이트맵을 생성하며 참조 이미지 편향을 방지합니다.'],
   ['当前未上传参考图（可直接使用基准图 + 提示词，或收起弹窗先传参考图）', 'No reference images uploaded (you can run directly with Base View + prompt, or close to upload references first).', '参照画像が未アップロードです（基準ビュー＋プロンプトのまま実行するか、閉じて先に参照画像を追加できます）。', '업로드된 참조 이미지가 없습니다 (기준 뷰와 프롬프트로 바로 실행하거나 팝업을 닫고 참조 이미지를 먼저 올릴 수 있습니다).'],
+  ['选择多面视角（含斜 45° 防拉丝）', 'Select Multi-View Angles (incl. 45° Anti-Stretch)', '多視点を選択 (斜め45°引き伸ばし防止)', '다중 뷰 각도 선택 (45° 늘어짐 방지 포함)'],
+  ['6 正面', '6 Ortho', '6 正軸面', '6 정축 뷰'],
+  ['+ 前斜 45°', '+ Front 45°', '+ 前斜め 45°', '+ 전면 45°'],
+  ['8 面环绕', '8 Orbit', '8 面周回', '8면 360°'],
+  ['正视', 'Front', '正面ビュー', '정면 뷰'],
+  ['回到正视角度', 'Return to front camera angle', '正面ビューへ戻る', '정면 카메라 각도로 복귀'],
+  ['前左45°', 'Front-L 45°', '前左 45°', '전좌 45°'],
+  ['前右45°', 'Front-R 45°', '前右 45°', '전우 45°'],
+  ['后左45°', 'Back-L 45°', '後左 45°', '후좌 45°'],
+  ['后右45°', 'Back-R 45°', '後右 45°', '후우 45°'],
+  ['切到前左斜 45° 补投视角，消除额角与侧壁拉丝', 'Switch to Front-Left 45° view to fix forehead & steep side smearing', '前左斜め45°へ切替え、額や側壁の引き伸ばしを防止', '전면 좌측 45°로 전환해 이마/측벽 늘어짐 방지'],
+  ['切到前右斜 45° 补投视角，消除额角与侧壁拉丝', 'Switch to Front-Right 45° view to fix forehead & steep side smearing', '前右斜め45°へ切替え、額や側壁の引き伸ばしを防止', '전면 우측 45°로 전환해 이마/측벽 늘어짐 방지'],
+  ['防拉丝保护', 'Grazing Angle Guard', '斜角ストレッチ保護', '경사면 늘어짐 보호'],
+  ['拦截正视角强行投射到近垂直陡坡（防止额头沟槽与斜侧壁产生投影拉丝）', 'Blocks steep-slope grazing projection to prevent forehead & groove smearing', '急斜面への無理な投影を遮断し、溝の引き伸ばしを防止', '가파른 경사면 투영을 차단해 이마/홈 늘어짐 방지'],
+  ['掠射角防拉丝档位', 'Grazing-angle guard preset', '斜角保護レベル', '경사면 보호 프리셋'],
+  ['严格 60°', 'Strict 60°', '厳格 60°', '엄격 60°'],
+  ['只投射小于 60° 的正对表面，严格隔离眉弓与角根陡坡，建议搭配斜 45° 补投', 'Projects only surfaces within 60°; ideal with 45° oblique fill views', '正面から60°以内の面のみ投影（斜め45°補完推奨）', '60° 이내 정면부만 투영 (45° 보완 뷰 권장)'],
+  ['标准 68°', 'Standard 68°', '標準 68°', '표준 68°'],
+  ['平衡覆盖与防拉丝（默认：结合几何法线拦截大于 68° 掠射拉伸）', 'Balanced coverage & geometric normal guard blocking >68° smearing (default)', '標準モード（ジオメトリ法線併用で68°超の引き伸ばしを遮断）', '균형 모드 (지오메트리 노멀 검사로 68° 이상 늘어짐 차단)'],
+  ['宽松 80°', 'Relaxed 80°', '緩め 80°', '완화 80°'],
+  ['兼容旧版宽松覆盖（约 80°），仅单视角强行铺满时使用', 'Legacy wide 80° coverage for single-view full-surface fills', '従来互換の広角カバー (約80°)', '기존 호환 80° 넓게 덮기 (단일 뷰 전용)'],
 ];
 
 // 自动将 EXACT_ROWS 展开成分语种精确哈希词典 { en, ja, ko }
@@ -1308,6 +1344,7 @@ export const I18N_PATTERNS = {
     [/^通道：(法线 · 黑白高度图|法线 · RGB法线|自发光|基础颜色)(\s*·\s*局部放大)?\s*·\s*1536×1536 视角已锁定$/, (_, ch, cu) => `Channel: ${subTerm(ch, 'en')}${cu ? ' · Close-Up' : ''} · 1536×1536 View Locked`],
     [/^仅看此图模式：当前只发送主参考「(.+?)（(.+?)）」$/, (_, n, r) => `Ref-Only Mode: sending primary ref "${n} (${subTerm(r, 'en')})"`],
     [/^已复制「(.+?)」，切到 ChatGPT \/ Gemini 直接粘贴即可。$/, (_, b) => `Copied "${subTerm(b, 'en')}"; paste directly into ChatGPT / Gemini.`],
+    [/^已切到「(.+?)」视角，可补图或做斜 45° 免 API 接力。$/, (_, v) => `Switched camera to "${subTerm(v, 'en')}" view for 45° touch-up or Zero-API Relay.`],
     [/^要求：(.+)$/, (_, pr) => `Prompt: ${pr}`],
   ],
   ja: [
@@ -1355,6 +1392,7 @@ export const I18N_PATTERNS = {
     [/^通道：(法线 · 黑白高度图|法线 · RGB法线|自发光|基础颜色)(\s*·\s*局部放大)?\s*·\s*1536×1536 视角已锁定$/, (_, ch, cu) => `チャンネル：${subTerm(ch, 'ja')}${cu ? ' · 拡大' : ''} · 1536×1536 視点ロック済`],
     [/^仅看此图模式：当前只发送主参考「(.+?)（(.+?)）」$/, (_, n, r) => `単独参照モード：主参照「${n} (${subTerm(r, 'ja')})」のみ送信`],
     [/^已复制「(.+?)」，切到 ChatGPT \/ Gemini 直接粘贴即可。$/, (_, b) => `「${subTerm(b, 'ja')}」をコピーしました。ChatGPT / Gemini へ直接貼り付けできます。`],
+    [/^已切到「(.+?)」视角，可补图或做斜 45° 免 API 接力。$/, (_, v) => `「${subTerm(v, 'ja')}」視点へ切り替えました。斜め45°補完やWebリレーが可能です。`],
     [/^要求：(.+)$/, (_, pr) => `プロンプト：${pr}`],
   ],
   ko: [
@@ -1402,6 +1440,7 @@ export const I18N_PATTERNS = {
     [/^通道：(法线 · 黑白高度图|法线 · RGB法线|自发光|基础颜色)(\s*·\s*局部放大)?\s*·\s*1536×1536 视角已锁定$/, (_, ch, cu) => `채널: ${subTerm(ch, 'ko')}${cu ? ' · 확대' : ''} · 1536×1536 뷰 잠금`],
     [/^仅看此图模式：当前只发送主参考「(.+?)（(.+?)）」$/, (_, n, r) => `선택 이미지만 보기: 주 참조 "${n} (${subTerm(r, 'ko')})"만 전송`],
     [/^已复制「(.+?)」，切到 ChatGPT \/ Gemini 直接粘贴即可。$/, (_, b) => `"${subTerm(b, 'ko')}" 복사 완료. ChatGPT / Gemini에 바로 붙여넣기하세요.`],
+    [/^已切到「(.+?)」视角，可补图或做斜 45° 免 API 接力。$/, (_, v) => `"${subTerm(v, 'ko')}" 뷰로 전환되었습니다. 45° 보완 또는 웹 릴레이가 가능합니다.`],
     [/^要求：(.+)$/, (_, pr) => `프롬프트: ${pr}`],
   ],
 };

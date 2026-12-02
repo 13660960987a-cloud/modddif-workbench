@@ -3,6 +3,7 @@ import { createScene } from './scene.js';
 import { buildGenerationPrompt, buildUvRefinePrompt } from './generation-prompts.js';
 import { matteImage, alignImageToMask, delightImage, emissiveFilter } from './matting.js';
 import { detailNormal, heightMapToMultiFreqNormal, colorToAlignedMultiFreqNormal, NORMAL_DETAIL_PRESETS } from './normal-detail.js';
+import { GRAZING_GUARD_PRESETS } from './texture-engine.js';
 import { createBrushMask } from './brush-mask.js';
 import { createOrmBrush } from './orm-brush.js';
 import { createNormalBrush, NORMAL_BRUSH_PRESETS } from './normal-brush.js';
@@ -28,7 +29,7 @@ import {
 
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const readExportNormalFmt=()=>{try{return localStorage.getItem('yingwen.exportNormalFormat')==='directx'?'directx':'opengl';}catch{return 'opengl';}};
-const state={modelLoaded:false,abort:null,timer:null,channel:'color',mode:'edits',normalMode:'height',normalFromColorOnly:true,syncNormalPreset:'sculpt',syncNormalLayerId:null,uvNormalPreset:'sculpt',exportNormalFormat:readExportNormalFmt(),heightSynth:{strength:2.4,fine:100,medium:85,broad:25,invert:false},size:4096,projSeq:0,source:null,sources:{color:null,normal:null,emissive:null},webRelay:null,reference:null,references:[],activeRefId:null,refOnlyActive:false,selected:null,busy:false,useServerConfig:false,serverConfig:null,api:{baseUrl:'https://api.openai.com/v1',model:'gpt-image-2',apiKey:''}};
+const state={modelLoaded:false,abort:null,timer:null,channel:'color',mode:'edits',normalMode:'height',normalFromColorOnly:true,syncNormalPreset:'sculpt',syncNormalLayerId:null,uvNormalPreset:'sculpt',grazingGuard:'standard',exportNormalFormat:readExportNormalFmt(),heightSynth:{strength:2.4,fine:100,medium:85,broad:25,invert:false},size:4096,projSeq:0,source:null,sources:{color:null,normal:null,emissive:null},webRelay:null,reference:null,references:[],activeRefId:null,refOnlyActive:false,selected:null,busy:false,useServerConfig:false,serverConfig:null,api:{baseUrl:'https://api.openai.com/v1',model:'gpt-image-2',apiKey:''}};
 try{const previous=JSON.parse(localStorage.getItem('modddif-api')||'null');if(previous){state.api.baseUrl=previous.baseUrl||previous.base||state.api.baseUrl;state.api.model=previous.model||state.api.model;}localStorage.removeItem('modddif-api');const saved=JSON.parse(localStorage.getItem('texture-workbench-config')||'{}');state.api.baseUrl=saved.baseUrl||state.api.baseUrl;state.api.model=saved.model||state.api.model;}catch{}
 document.title='映纹工坊 · 3D 贴图工作台';
 $('#app').innerHTML=buildWorkbenchHTML();
@@ -730,6 +731,22 @@ $('#modelInput').onchange=e=>{if(state.busy)return;const file=e.target.files?.[0
 $('#rotLeftBtn').onclick=()=>{try{scene.rotateModelY(-90);toast('模型已逆时针旋转 90°。');scheduleDraftSave(400);}catch(e){toast(e.message,true);}};
 $('#rotRightBtn').onclick=()=>{try{scene.rotateModelY(90);toast('模型已顺时针旋转 90°。');scheduleDraftSave(400);}catch(e){toast(e.message,true);}};
 $('#setFrontBtn').onclick=()=>{try{scene.setCurrentAsFront();toast('已将当前视角设为模型正面。');scheduleDraftSave(400);}catch(e){toast(e.message,true);}};
+$$('#orientDiagRow [data-quick-view]').forEach(btn=>btn.onclick=()=>{
+  try{
+    needModel();
+    callScene('unlockView');syncLock();
+    const v=btn.dataset.quickView;
+    scene.viewFrom(v);
+    const label=v==='front'?'正视':(FACE_NAMES[v]||v);
+    toast(`已切到「${label}」视角，可补图或做斜 45° 免 API 接力。`);
+  }catch(e){toast(e.message,true);}
+});
+$$('#grazingGuardPills [data-grazing-guard]').forEach(btn=>btn.onclick=()=>{
+  const id=btn.dataset.grazingGuard;
+  if(!GRAZING_GUARD_PRESETS[id])return;
+  state.grazingGuard=id;
+  $$('#grazingGuardPills [data-grazing-guard]').forEach(b=>b.classList.toggle('active',b.dataset.grazingGuard===id));
+});
 // ── 分件拼装：追加部件、实时调比例/位置/朝向与贴顶对齐 ──
 let selectedAssemblyId=null;
 function syncAssemblySliders(){
@@ -1063,7 +1080,8 @@ $('#projectBtn').onclick=()=>($('.fine-tune').open=false)||runTask(`正在烘焙
   const heightRecipe=isHeightMode&&state.source?.generation?.alignedHeightUrl
     ?{kind:'projected-height',sourceUrl:state.source.generation.alignedHeightUrl,maskUrl:state.source.generation.heightMaskUrl||null,snapshot:snap,transform:{...projTransform},size:state.size,params:currentHeightOptions()}
     :null;
-  await callScene('project',{projectionSnapshot:snap,size:state.size,channel:state.channel,...projTransform,normalSpace:isHeightMode?'tangent':$('#normalSpace').value,normalBlend:isHeightMode?true:$('#normalBlend').checked,flipY:isHeightMode?false:$('#normalFlip').checked,normalRecipe:heightRecipe});
+  const grazingFade=(GRAZING_GUARD_PRESETS[state.grazingGuard]||GRAZING_GUARD_PRESETS.standard).fade;
+  await callScene('project',{projectionSnapshot:snap,size:state.size,channel:state.channel,...projTransform,normalSpace:isHeightMode?'tangent':$('#normalSpace').value,normalBlend:isHeightMode?true:$('#normalBlend').checked,flipY:isHeightMode?false:$('#normalFlip').checked,fade:grazingFade,geoNormalGuard:true,normalRecipe:heightRecipe});
   let syncedNormalLayerId=null;
   if(syncNormal&&bakedUrl){
     status('正在同步生成颜色对齐多频法线…');
@@ -1071,7 +1089,7 @@ $('#projectBtn').onclick=()=>($('.fine-tune').open=false)||runTask(`正在烘焙
     const alignedParams={...preset,preset:preset.id,strength:Number($('#syncNormalStrength')?.value)||preset.strength};
     const aligned=await colorToAlignedMultiFreqNormal(bakedUrl,{maskUrl:snap?.mask||null,workSize:Math.min(4096,state.size),...alignedParams});
     await callScene('setTexture',aligned.url,{channel:'normal',name:`${sourceName} · 对齐法线`});
-    syncedNormalLayerId=await callScene('project',{projectionSnapshot:snap,size:state.size,channel:'normal',...projTransform,normalSpace:'tangent',normalBlend:true,flipY:false,normalRecipe:{kind:'projected-color',preset:preset.id,sourceUrl:bakedUrl,maskUrl:snap?.mask||null,snapshot:snap,transform:{...projTransform},size:state.size,params:alignedParams}});
+    syncedNormalLayerId=await callScene('project',{projectionSnapshot:snap,size:state.size,channel:'normal',...projTransform,normalSpace:'tangent',normalBlend:true,flipY:false,fade:grazingFade,geoNormalGuard:true,normalRecipe:{kind:'projected-color',preset:preset.id,sourceUrl:bakedUrl,maskUrl:snap?.mask||null,snapshot:snap,transform:{...projTransform},size:state.size,params:alignedParams}});
     await callScene('setTexture',sourceUrl,{channel:'color',name:sourceName});
   }
   state.syncNormalLayerId=syncedNormalLayerId;
@@ -1204,8 +1222,18 @@ if($('#heightInvert'))$('#heightInvert').onchange=e=>{state.heightSynth.invert=!
 syncNormalModeUI({rerenderRelay:false});
 $('#matteTolerance').oninput=e=>$('#matteToleranceValue').textContent=e.target.value;
 // ── Six-view automatic texturing ─────────────────────────────────────────────
-const FACE_NAMES={front:'前',back:'后',left:'左',right:'右',top:'上',bottom:'下',inner_left:'右腿内侧',inner_right:'左腿内侧'};
-$('#facePicks').innerHTML=Object.entries(FACE_NAMES).filter(([k])=>!k.startsWith('inner_')).map(([k,n])=>`<label><input type="checkbox" value="${k}" checked>${n}</label>`).join('');
+const FACE_NAMES={front:'前',back:'后',left:'左',right:'右',top:'上',bottom:'下',front_left:'前左45°',front_right:'前右45°',back_left:'后左45°',back_right:'后右45°',inner_left:'右腿内侧',inner_right:'左腿内侧'};
+const DEFAULT_SIX_FACES=new Set(['front','back','left','right','top','bottom']);
+const FACE_PRESET_SETS={
+  six:['front','back','left','right','top','bottom'],
+  frontDiag:['front','front_left','front_right','back','left','right','top','bottom'],
+  around8:['front','front_left','front_right','left','right','back_left','back_right','back'],
+};
+$('#facePicks').innerHTML=Object.entries(FACE_NAMES).filter(([k])=>!k.startsWith('inner_')).map(([k,n])=>`<label><input type="checkbox" value="${k}" ${DEFAULT_SIX_FACES.has(k)?'checked':''}>${n}</label>`).join('');
+$$('#facePresets [data-face-preset]').forEach(btn=>btn.onclick=()=>{
+  const set=new Set(FACE_PRESET_SETS[btn.dataset.facePreset]||FACE_PRESET_SETS.six);
+  $$('#facePicks input[type="checkbox"]').forEach(cb=>{cb.checked=set.has(cb.value);});
+});
 const currentModel=()=>$('#modelSelect').value==='__custom'?$('#customModel').value.trim():$('#modelSelect').value;
 function checkCanGenerate(){if(!state.modelLoaded)throw Error('请先导入模型。');if(!state.useServerConfig){openAPI();throw Error('请先在「接口设置」里保存你的 API 密钥。');}if(state.channel==='color'&&!hasReferences())throw Error('请先上传至少一张参考图片。');if(!currentModel())throw Error('请先选择或输入图片模型。');}
 function renderFaceGrid(){const m=state.multi;$('#faceGrid').innerHTML=m?Object.entries(m.views).map(([f,v])=>{const label=v.status==='done'?`${v.width}px · ${(v.ms/1000).toFixed(0)} 秒`:v.status==='running'?`生成中 ${((performance.now()-v.started)/1000).toFixed(0)} 秒`:v.status==='error'?`失败：${v.error||''}`:v.status==='cancelled'?'已取消':'等待';return `<div class="face-cell ${v.status}${v.include?'':' excluded'}" title="${FACE_NAMES[f]} · ${escapeHTML(label)}"><img alt="${FACE_NAMES[f]}面" src="${v.image||v.snapshot.image}"><span class="face-tag">${FACE_NAMES[f]}</span><div class="face-actions"><label title="合并时使用这一面"><input type="checkbox" data-include="${f}" ${v.include?'checked':''} ${v.status==='done'?'':'disabled'}></label><button data-regen="${f}" title="重新生成这一面">↻</button><button data-look="${f}" title="转到这一面检查">◎</button></div></div>`}).join(''):'';

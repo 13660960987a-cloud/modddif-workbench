@@ -32,6 +32,28 @@ export function worldGeometry(mesh) {
   return geometry;
 }
 
+export const GRAZING_GUARD_PRESETS = {
+  strict: { id: 'strict', fade: [0.48, 0.74], angleDeg: 61 },
+  standard: { id: 'standard', fade: [0.36, 0.64], angleDeg: 69 },
+  relaxed: { id: 'relaxed', fade: [0.16, 0.38], angleDeg: 81 },
+};
+
+export const DEFAULT_SINGLE_FADE = GRAZING_GUARD_PRESETS.standard.fade;
+export const DEFAULT_MULTI_FADE = [0.28, 0.94];
+export const DEFAULT_DIAGONAL_MULTI_FADE = [0.34, 0.94];
+
+/**
+ * 计算与 GPU Shader 一致的双法线（平滑顶点法线 + 真实几何面法线）防拉丝权重。
+ * 当三角面发生锐利弯折但平滑插值法线仍偏高时，以两者较小值拦截掠射陡坡投射拉丝。
+ */
+export function computeGrazingWeight(facing, geoFacing = null, fadeStart = 0.36, fadeEnd = 0.64) {
+  const eff = geoFacing == null ? facing : Math.min(facing, Math.abs(geoFacing));
+  if (!(eff > fadeStart)) return 0;
+  const span = Math.max(1e-5, fadeEnd - fadeStart);
+  const t = Math.max(0, Math.min(1, (eff - fadeStart) / span));
+  return t * t * (3 - 2 * t);
+}
+
 const vertexShader = `
 attribute vec4 tangent;
 varying vec3 vPosition;
@@ -68,6 +90,7 @@ uniform float edgeFeather;
 uniform bool clipOn;
 uniform vec4 clipPlane;
 uniform float fadeEnd;
+uniform bool geoNormalGuard;
 varying vec3 vPosition;
 varying vec3 vNormal;
 varying vec2 vUV;
@@ -88,6 +111,17 @@ void main() {
   vec3 toEye = orthographic ? -viewDirection : normalize(eye - vPosition);
   float facing = dot(normalize(vNormal), toEye);
   if (facing <= fadeStart) discard;
+  // 双法线防拉丝门控：防止平滑顶点法线掩盖真实几何陡坡导致的掠射拉丝
+  float effFacing = facing;
+  if (geoNormalGuard) {
+    vec3 geoCross = cross(dFdx(vPosition), dFdy(vPosition));
+    float geoLen = length(geoCross);
+    if (geoLen > 1e-8) {
+      float geoFacing = abs(dot(geoCross / geoLen, toEye));
+      effFacing = min(facing, geoFacing);
+    }
+  }
+  if (effFacing <= fadeStart) discard;
   vec2 p = (screenUV - vec2(0.5) - offset) * vec2(viewportAspect, 1.0);
   float c = cos(angle), s = sin(angle);
   p = mat2(c, -s, s, c) * p;
@@ -131,7 +165,7 @@ void main() {
   // Close-up patches fade out toward the image border so they blend into what is already painted.
   vec2 edge = min(imageUV, 1.0 - imageUV);
   float border = edgeFeather > 0.0 ? smoothstep(0.0, edgeFeather, min(edge.x, edge.y)) : 1.0;
-  color.a *= opacity * border * smoothstep(fadeStart, fadeEnd, facing);
+  color.a *= opacity * border * smoothstep(fadeStart, fadeEnd, effFacing);
   if (color.a < 0.001) discard;
   gl_FragColor = color;
 }`;
@@ -200,14 +234,14 @@ export function alignViewColors(acc, pixels, { minOverlap = 500, minGain = 0.72,
 }
 
 /** Weighted running average of one view's bake into an accumulator (straight alpha = weight). */
-export function accumulateView(acc, pixels) {
+export function accumulateView(acc, pixels, { power = 6 } = {}) {
   const { color, weight } = acc;
   acc.cover ||= new Float32Array(weight.length);
   for (let i = 0, p = 0; i < weight.length; i++, p += 4) {
     const a = pixels[p + 3] / 255; if (!a) continue;
-    // Blend weight is facing^4: the most head-on view dominates, so two slightly misaligned
-    // AI images do not average into a double (ghosted) edge. Coverage still uses plain facing.
-    const w = a * a * a * a;
+    // 默认采用 facing^6 主导加权（配合斜 45° 视角时让最正对陡坡的视角以压倒性权重胜出，消除重影）。
+    const a2 = a * a;
+    const w = power === 6 ? a2 * a2 * a2 : Math.pow(a, power);
     const t = w / (weight[i] + w);
     color[p] += (pixels[p] - color[p]) * t; color[p + 1] += (pixels[p + 1] - color[p + 1]) * t; color[p + 2] += (pixels[p + 2] - color[p + 2]) * t;
     weight[i] += w; acc.cover[i] += a;
@@ -241,7 +275,7 @@ export function finishAccumulator(acc, { normal = false, full = 0.5 } = {}) {
  * scale=1 fits the source image within the viewport. offsetX/Y are viewport fractions.
  * Model UVs must already exist and be non-overlapping for independent surface painting.
  */
-export async function bakeProjection({ renderer, meshes, camera, image, size = 4096, opacity = 1, scale = 1, offsetX = 0, offsetY = 0, rotation = 0, channel = 'color', flipY = false, uvDown = false, normalSpace = 'tangent', viewportAspect, fade = [0.08, 0.24], raw = false, edgeFeather = 0, clipPlane = null, onProgress = () => {} }) {
+export async function bakeProjection({ renderer, meshes, camera, image, size = 4096, opacity = 1, scale = 1, offsetX = 0, offsetY = 0, rotation = 0, channel = 'color', flipY = false, uvDown = false, normalSpace = 'tangent', viewportAspect, fade = DEFAULT_SINGLE_FADE, geoNormalGuard = true, raw = false, edgeFeather = 0, clipPlane = null, onProgress = () => {} }) {
   if (!meshes?.length) throw new Error('请先导入带 UV 的模型。');
   checkBakeSize(renderer, size);
   const geometryPairs = meshes.filter(m => m.isMesh).map(mesh => ({ mesh, geometry: worldGeometry(mesh) }));
@@ -272,7 +306,7 @@ export async function bakeProjection({ renderer, meshes, camera, image, size = 4
       eye: { value: camera.getWorldPosition(new THREE.Vector3()) }, viewDirection: { value: camera.getWorldDirection(new THREE.Vector3()) },
       orthographic: { value: !!camera.isOrthographicCamera }, fit: { value: fit }, viewportAspect: { value: aspect }, offset: { value: new THREE.Vector2(offsetX, offsetY) },
       scale: { value: scale }, angle: { value: rotation * Math.PI / 180 }, opacity: { value: opacity }, normalMode: { value: channel === 'normal' }, normalFlipY: { value: flipY }, uvDown: { value: !!uvDown }, viewSpaceNormal: { value: normalSpace === 'view' }, cameraRotation: { value: new THREE.Matrix3().setFromMatrix4(camera.matrixWorld) },
-      fadeStart: { value: fade[0] }, fadeEnd: { value: fade[1] }, edgeFeather: { value: edgeFeather },
+      fadeStart: { value: fade[0] }, fadeEnd: { value: fade[1] }, geoNormalGuard: { value: !!geoNormalGuard }, edgeFeather: { value: edgeFeather },
       clipOn: { value: !!clipPlane }, clipPlane: { value: clipPlane ? new THREE.Vector4(clipPlane.normal.x, clipPlane.normal.y, clipPlane.normal.z, clipPlane.constant) : new THREE.Vector4() }
     }, vertexShader, fragmentShader, side: THREE.DoubleSide, depthTest: false, depthWrite: false,
     transparent: false, blending: THREE.NoBlending, toneMapped: false

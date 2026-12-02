@@ -27,3 +27,12 @@ test('multi-reference prompts respect custom primaryIndex when view has no exact
   const uv=buildUvRefinePrompt({references:refs,primaryIndex:2});
   assert.match(uv,/Prioritize Image 4 \(CLOSE-UP \/ DETAIL reference\) as the PRIMARY reference/);
 });
+test('斜 45° 视角 prompt 与邻接参考图融合规则正确生成',()=>{
+  const refs=[{role:'front'},{role:'left'},{role:'back'}];
+  const fl=buildGenerationPrompt({view:'front_left',references:refs});
+  assert.match(fl,/FRONT-LEFT 45°/);
+  assert.match(fl,/Bridge Image 2 \(FRONT view reference\) and Image 3 \(LEFT side view reference\)/);
+  const fr=buildGenerationPrompt({view:'front_right',references:refs});
+  assert.match(fr,/FRONT-RIGHT 45°/);
+  assert.match(fr,/Prioritize Image 2 \(FRONT view reference\) as the PRIMARY guide/);
+});

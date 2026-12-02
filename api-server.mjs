@@ -262,7 +262,7 @@ export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs =
       if (request.url === '/api/automation' && request.method === 'GET') {
         return send(200, {
           service: '映纹工坊 自动化接口',
-          version: '1.8.0',
+          version: '1.8.1',
           endpoints: {
             'GET /api/health': '服务状态',
             'GET /api/config': '接口配置（不含密钥）',

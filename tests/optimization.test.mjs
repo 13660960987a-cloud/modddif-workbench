@@ -139,7 +139,7 @@ test('buildWorkbenchHTML 包含新增原图对比、保存状态与调优默认�
   assert.ok(html.indexOf('id="refPreview"') < html.indexOf('id="modelInput"'));
 });
 
-import { alignViewColors } from '../src/texture-engine.js';
+import { alignViewColors, accumulateView, computeGrazingWeight, GRAZING_GUARD_PRESETS } from '../src/texture-engine.js';
 
 test('alignViewColors 基于 UV 重叠区域拉齐新视角亮度与色温', () => {
   const n = 1000;
@@ -693,4 +693,31 @@ test('applyUvIslandMask 与 drawUvBrushMaskStroke 精准控制单岛与局部画
   assert.ok(touched > 0);
   assert.equal(rgba[c0 + 3], 255);
   assert.equal(rgba[c1 + 3], 255);
+});
+
+test('computeGrazingWeight 双法线防拉丝门控与 accumulateView a^6 主导加权', () => {
+  // 1. 掠射角（facing=0.20）低于标准阈值 0.36，直接截断为 0
+  assert.equal(computeGrazingWeight(0.20, 0.20), 0);
+
+  // 2. 顶点平滑法线偏高（facing=0.65）但真实几何面陡峭（geoFacing=0.22），须被双法线门控拦停为 0
+  assert.equal(computeGrazingWeight(0.65, 0.22), 0);
+  assert.equal(computeGrazingWeight(0.65, -0.22), 0);
+
+  // 3. 正对表面（facing=0.90, geoFacing=0.88）获得满分权重 1
+  assert.equal(computeGrazingWeight(0.90, 0.88), 1);
+
+  // 4. 校验严格/标准/宽松档位严格递增放宽
+  assert.ok(GRAZING_GUARD_PRESETS.strict.fade[0] > GRAZING_GUARD_PRESETS.standard.fade[0]);
+  assert.ok(GRAZING_GUARD_PRESETS.standard.fade[0] > GRAZING_GUARD_PRESETS.relaxed.fade[0]);
+
+  // 5. accumulateView 采用 a^6 融合，使正对斜 45° 视角相对倾斜正视图以 >20:1 压倒性胜出
+  const acc = { color: new Uint8ClampedArray(4), weight: new Float32Array(1) };
+  const obliqueFront = new Uint8ClampedArray([255, 0, 0, Math.round(0.52 * 255)]);
+  const headOnDiag45 = new Uint8ClampedArray([0, 255, 0, Math.round(0.88 * 255)]);
+  accumulateView(acc, obliqueFront);
+  const wFront = acc.weight[0];
+  accumulateView(acc, headOnDiag45);
+  const wDiag = acc.weight[0] - wFront;
+  assert.ok(wDiag / wFront > 20, `期望 a^6 主导比 > 20，实际 ${(wDiag / wFront).toFixed(2)}`);
+  assert.ok(acc.color[1] > 240 && acc.color[0] < 15, `期望斜 45° 正对视角颜色占绝对主导，实际 RGB=(${acc.color[0]},${acc.color[1]},${acc.color[2]})`);
 });

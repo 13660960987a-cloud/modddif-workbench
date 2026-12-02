@@ -61,7 +61,14 @@ export function buildWorkbenchHTML() {
         </div>
         <input class="compact-input" id="customModel" placeholder="输入服务商提供的完整模型名称" hidden>
         <p class="muted-note compact-note" id="modelFacts" title="请求尺寸只是发给接口的参数，实际尺寸以返回图片为准。">请求尺寸只是参数，实际尺寸以返回为准</p>
-        <details class="gen-settings"><summary>选择 6 面视角（默认全部）</summary><div class="face-picks" id="facePicks"></div></details>
+        <details class="gen-settings"><summary>选择多面视角（含斜 45° 防拉丝）</summary>
+          <div class="face-quick-presets" id="facePresets">
+            <button type="button" class="secondary-button compact-mini-btn" data-face-preset="six">6 正面</button>
+            <button type="button" class="secondary-button compact-mini-btn" data-face-preset="frontDiag">+ 前斜 45°</button>
+            <button type="button" class="secondary-button compact-mini-btn" data-face-preset="around8">8 面环绕</button>
+          </div>
+          <div class="face-picks" id="facePicks"></div>
+        </details>
         <details class="gen-settings">
           <summary>生成设置（提示词 / 尺寸 / 抠图）</summary>
           <details class="advanced-prompt">
@@ -110,6 +117,11 @@ export function buildWorkbenchHTML() {
             <button class="secondary-button" id="rotRightBtn" title="顺时针旋转 90°">↷ +90°</button>
             <button class="secondary-button" id="setFrontBtn" title="把当前镜头的朝向设为模型正面">设为正面</button>
             <button class="secondary-button" id="appendModelBtn" title="追加独立部件（如头部、肩甲、武器）进来进行比例拼装与分件 4K 上色">+ 拼装</button>
+          </div>
+          <div class="orient-diag-row" id="orientDiagRow">
+            <button type="button" class="secondary-button compact-mini-btn" data-quick-view="front" title="回到正视角度">正视</button>
+            <button type="button" class="secondary-button compact-mini-btn" data-quick-view="front_left" title="切到前左斜 45° 补投视角，消除额角与侧壁拉丝">前左45°</button>
+            <button type="button" class="secondary-button compact-mini-btn" data-quick-view="front_right" title="切到前右斜 45° 补投视角，消除额角与侧壁拉丝">前右45°</button>
           </div>
         </div>
         <div class="assembly-box" id="assemblyBox" hidden>
@@ -367,6 +379,14 @@ export function buildWorkbenchHTML() {
           <div class="sync-normal-quick" id="syncNormalQuick" hidden>
             <button type="button" class="secondary-button compact-mini-btn" id="jumpNormalAdjustBtn">微调对齐法线深浅 →</button>
             <button type="button" class="secondary-button compact-mini-btn" id="aiColorToNormalBtn" title="用 ChatGPT / Gemini 依据已上色表面语义生成黑白高度图并转物理法线">AI 由颜色转高度法线 →</button>
+          </div>
+        </div>
+        <div class="grazing-guard-row" id="grazingGuardRow">
+          <span class="grazing-label" title="拦截正视角强行投射到近垂直陡坡（防止额头沟槽与斜侧壁产生投影拉丝）">防拉丝保护</span>
+          <div class="preset-pills grazing-pills" id="grazingGuardPills" role="group" aria-label="掠射角防拉丝档位">
+            <button type="button" data-grazing-guard="strict" title="只投射小于 60° 的正对表面，严格隔离眉弓与角根陡坡，建议搭配斜 45° 补投">严格 60°</button>
+            <button type="button" class="active" data-grazing-guard="standard" title="平衡覆盖与防拉丝（默认：结合几何法线拦截大于 68° 掠射拉伸）">标准 68°</button>
+            <button type="button" data-grazing-guard="relaxed" title="兼容旧版宽松覆盖（约 80°），仅单视角强行铺满时使用">宽松 80°</button>
           </div>
         </div>
         <button class="generate-btn" id="projectBtn" disabled>${I('wand', 16)}投射并烘焙到 UV</button>

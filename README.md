@@ -1,22 +1,44 @@
 **English** | [简体中文](README.zh-CN.md) | [Full English Tutorial](docs/TUTORIAL_EN.md) | [X Launch Kit](docs/SOCIAL_LAUNCH_X.md)
 
-# Yingwen Workbench (映纹工坊) — Local 4K PBR Texture & Normal Repair Studio for 3D Models
+# Yingwen Workbench (映纹工坊) — Local Multi-View Projection & 4K PBR Texture Repair Studio
 
-An open-source, zero-lock-in local workstation for upgrading **AI-generated or scan-based UV 3D models** (`Tripo3D`, `Meshy`, `Rodin`, photogrammetry) to **true 4096×4096 production-grade PBR textures**.
+An open-source, zero-lock-in local workstation for **multi-view texture projection, dual-normal grazing protection, and true 4K PBR repair** on any UV-mapped 3D model (`Tripo3D`, `Meshy`, `Rodin`, or raw scans).
 
-Fix blurry AI textures, baked-in lighting, muddy normal maps, and over-embossed flat garment prints with a unified visual pipeline: **6-View / Zero-API Web Relay Albedo → Native 4K Color-Aligned Multi-Frequency Normal Synthesis → 3D + 2D UV Split-View Island Masking → PBR Material Zones, 4K AO, and One-Click Unreal Engine 5 / Blender / Unity Export**.
+Designed as a fast, lightweight open-source counterpart to **camera-projection workflows (like Mari / ZBrush ZapLink)** tailored specifically for fixing blurry AI textures, baked-in shadows, and flat normal maps: **Multi-View / Zero-API Web Relay Albedo → Dual-Normal Grazing Guard & Diagonal 45° Fill → Native 4096×4096 Multi-Frequency Normal Synthesis → 3D + 2D UV Split-View Masking → UE5 / Blender / Unity Export**.
 
 ![3-Stage Cycles Comparison: Tripo P2 Raw 4K vs Yingwen 4K Albedo vs Yingwen True 4K Normal](docs/images/16-cycles-3stage-hero-en.png)
 
 ---
 
-## What's New in `v1.8.0`
+## What's New in `v1.8.1` — Dual-Normal Grazing Guard & Diagonal 45° Views
 
-- **4-Language UI (Zero Reload Switch)**: Full native translation for **`English (en)`**, **`简体中文 (zh-CN)`**, **`日本語 (ja)`**, and **`한국어 (ko)`** — auto-detected from `?lang=`, `localStorage`, or system locale, and switchable live from the top bar.
-- **True 4K Native Sharp Normal Synthesis + Hemisphere Sanitizer**: Computes multi-frequency tangent-space normals directly at **`4096×4096`** (no 2K blur-upscale), supports `Sculpt`, `Skin / Cloth`, `Metal / Armor`, and `Deep Relief` presets with real-time 1K slider preview → 4K auto-bake, strips false borders on flat painted stripes, and guarantees **0 illegal `B < 128` pixels**.
-- **3D + 2D UV Split-View Masking (Separate Flat Prints from Embroidery)**: Click exact UV islands or paint with a 2D soft brush in the right UV viewport while inspecting live relighting in the left 3D viewport — flatten flat cloth patterns without ever clipping adjacent belts, pouches, or metal buckles.
-- **Zero-API Web Relay for ChatGPT / Gemini Subscribers**: No image API key required. Export a `1536×1536` unlit transparent-background view + prompt, paste the generated RGBA PNG back (`Cmd/Ctrl+V`), and let Yingwen auto-align silhouettes (**`79% → 95%` IoU**) and bake 4K UV in `0.3s`.
-- **DirectX (`UE5 -Y`) & OpenGL (`Blender/Unity +Y`) Export + Local Snapshot History**: Export engine-ready PNGs, packed ORM maps, and up to 10 deduplicated local IndexedDB project snapshots.
+Naive single-view 2D projection smears across steep brow grooves and forehead ridges where triangle normals graze the camera (`dot(N, V)` small). **`v1.8.1`** fixes steep-slope stretching cleanly:
+
+- **Dual-Normal Grazing Gate (`Strict 60°` / `Standard 68°` / `Relaxed 80°`)**: Checks both interpolated vertex normals and per-fragment geometric face normals (`cross(dFdx(P), dFdy(P))`) so smooth vertex normals cannot sneak steep creases past the cutoff (`2,820,538` UV texels — `16.81%` of the Nuo mask — safely guarded on `Strict 60°`).
+- **`+4` Horizontal Diagonal 45° Views (`Front-L/R 45°`, `Back-L/R 45°`) & `a^6` Fusion**: One-click quick-view switching for Zero-API oblique fills or `6 Ortho / + Front 45° / 8 Orbit` multi-view batches, combined with a steeper `facing^6` weight (`>20:1` dominance over oblique views).
+- **Verified in Cycles Macro, Pure Unlit Albedo & Side Grazing Relight**: Proves zero smearing across forehead crevices and consistent specular response even under extreme side relighting.
+
+![4-Way Macro Cycles Comparison on Black-Horn Mask Brow & Forehead Crevices](docs/images/22-grazing-brow-closeup-4way.png)
+
+![3x3 Cycles Proof: Grazing Guard, Diagonal 45° Fill, Pure Unlit Albedo & Side Relight](docs/images/21-grazing-guard-diag45-compare.png)
+
+### Core Capabilities Since `v1.8.0`
+
+- **4-Language UI (Zero Reload Switch)**: Native support for **`English (en)`**, **`简体中文 (zh-CN)`**, **`日本語 (ja)`**, and **`한국어 (ko)`** — auto-detected from `?lang=`, `localStorage`, or browser locale.
+- **True 4K Native Sharp Normal Synthesis + Hemisphere Sanitizer**: Computes multi-frequency tangent normals directly at **`4096×4096`** (`Sculpt / Skin / Metal / Deep Relief`), strips flat-paint false borders, and guarantees **`0` invalid `B < 128` pixels**.
+- **3D + 2D UV Split-View Masking (Zero Clipping)**: Click UV islands or brush in 2D while inspecting live 3D relighting — flatten printed cloth without clipping adjacent leather belts, pouches, or bronze buckles.
+- **Zero-API Web Relay**: No API key required — export a `1536×1536` unlit transparent view + prompt to ChatGPT / Gemini web, paste the RGBA PNG back (`Cmd/Ctrl+V`), auto-align silhouettes (**`79% → 95%` IoU**), and bake 4K UV in `0.3s`.
+- **DirectX (`UE5 -Y`) & OpenGL (`Blender/Unity +Y`) Export + Local Snapshots**: Ready-to-drop ORM/URP maps plus up to 10 deduplicated local IndexedDB history slots.
+
+---
+
+## How It Works & Known Boundaries
+
+Yingwen Workbench is an **engineering-first multi-view 2D projection & signal-based PBR refinement studio**, not an end-to-end native 3D high-poly sculptor:
+
+- **What it excels at**: Upgrading existing UV-mapped AI meshes (`Tripo3D`, `Meshy`, `Rodin`) from blurry low-res textures to crisp 4K Albedo, clean material zone ORM masks, 4K ray-traced AO, and multi-frequency tangent normals in minutes.
+- **Why Unlit, Diagonal 45° & Grazing Guard matter**: Single head-on projection cannot conjure occluded side geometry details on its own and leaves baked-in shadows unless delighted. For deep relief crevices, pair **`Strict 60°` / `Standard 68°`** with **`Front-L/R 45°`** oblique fills, then verify in **Unlit (`U`)** and rotating **Light Angle** before export.
+- **UV limitation**: Models with overlapping or mirrored UVs share texels across symmetric parts and cannot be painted independently without re-unwrapping first.
 
 ---
 
@@ -61,9 +83,9 @@ Switch seamlessly between **English**, **Japanese (日本語)**, **Korean (한�
 
 ---
 
-## Download & Install (`v1.8.0` Prebuilt Releases)
+## Download & Install (`v1.8.1` Prebuilt Releases)
 
-Download the standalone archive for your OS from [**GitHub Releases (`v1.8.0`)**](https://github.com/13660960987a-cloud/modddif-workbench/releases/tag/v1.8.0) — bundles its own local Node runtime with **zero external dependencies**:
+Download the standalone archive for your OS from [**GitHub Releases (`v1.8.1`)**](https://github.com/13660960987a-cloud/modddif-workbench/releases/tag/v1.8.1) — bundles its own local Node runtime with **zero external dependencies**:
 
 | Platform | Package | How to Launch |
 |---|---|---|
@@ -107,7 +129,7 @@ Download the standalone archive for your OS from [**GitHub Releases (`v1.8.0`)**
 ```sh
 npm install
 npm run dev                # Starts frontend (127.0.0.1:5173) + local proxy (:8787)
-npm test                   # Runs all 71 unit tests (no API quota spent)
+npm test                   # Runs all 73 unit tests (no API quota spent)
 npm run build              # Builds production bundle to dist/
 node scripts/package.mjs   # Builds Mac arm64 / Mac x64 / Windows x64 archives to packages/
 ```

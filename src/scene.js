@@ -9,7 +9,19 @@ import { bakeAO } from './ao-bake.js';
 import { mergeDetail } from './uv-refine.js';
 import { bakeVertexCurvature, normalMapCurvature, buildShadeCanvas, applyShade } from './shape-shade.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { bakeProjection, gpuLimits, checkBakeSize, alignViewColors, accumulateView, accumulateMax, finishAccumulator } from './texture-engine.js';
+import {
+  bakeProjection,
+  gpuLimits,
+  checkBakeSize,
+  alignViewColors,
+  accumulateView,
+  accumulateMax,
+  finishAccumulator,
+  GRAZING_GUARD_PRESETS,
+  DEFAULT_SINGLE_FADE,
+  DEFAULT_MULTI_FADE,
+  DEFAULT_DIAGONAL_MULTI_FADE,
+} from './texture-engine.js';
 import { colorCanvasToAlignedNormalCanvas, flipNormalGreenPixels, sanitizeTangentNormalPixels, NORMAL_DETAIL_PRESETS } from './normal-detail.js';
 import { buildUvIslandMap, applyUvIslandMask, drawUvBrushMaskStroke } from './uv-islands.js';
 
@@ -776,7 +788,15 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     notify(`图片已就绪：${image.naturalWidth} × ${image.naturalHeight}，调整视角后点击投射。`);
     return { width: image.naturalWidth, height: image.naturalHeight };
   }
-  async function project({ size = 4096, channel = selectedChannel, scale = 1, offsetX = 0, offsetY = 0, rotation = 0, flipY = false, normalSpace = 'tangent', projectionSnapshot = null, normalBlend = false, edgeFeather = 0, replaceId = null, normalRecipe = null, recordHistory = true } = {}) {
+  function resolveFadeParam(fade, fallback = DEFAULT_SINGLE_FADE) {
+    if (typeof fade === 'string' && GRAZING_GUARD_PRESETS[fade]) return GRAZING_GUARD_PRESETS[fade].fade;
+    if (Array.isArray(fade) && fade.length >= 2) {
+      const a = Number(fade[0]), b = Number(fade[1]);
+      if (Number.isFinite(a) && Number.isFinite(b) && b > a) return [a, b];
+    }
+    return fallback;
+  }
+  async function project({ size = 4096, channel = selectedChannel, scale = 1, offsetX = 0, offsetY = 0, rotation = 0, flipY = false, normalSpace = 'tangent', projectionSnapshot = null, normalBlend = false, edgeFeather = 0, fade = DEFAULT_SINGLE_FADE, geoNormalGuard = true, replaceId = null, normalRecipe = null, recordHistory = true } = {}) {
     if (!pending) throw new Error('请先上传或生成一张 PNG 图片。');if(projectionSnapshot?.modelId&&projectionSnapshot.modelId!==model.uuid)throw new Error('生成图片对应的模型已更换，请重新生成当前视角。');
     if (busy) throw new Error('正在处理贴图，请稍候。');
     checkBakeSize(renderer, size); ensureMemory(size, 'bake');
@@ -785,10 +805,13 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       await tick();
       // Use real materials to preserve material group indices in the UV baker.
       setRender('MAT');
-      const result = await bakeProjection({ renderer, meshes: bakeMeshes(projectionSnapshot), clipPlane: bakeClip(projectionSnapshot), camera: projectionSnapshot?.camera || camera, viewportAspect: projectionSnapshot?.aspect, image: pending.image, size, channel, scale, offsetX, offsetY, rotation, flipY, uvDown, normalSpace, edgeFeather: edgeFeather || projectionSnapshot?.edgeFeather || 0 });
+      const resolvedFade = resolveFadeParam(fade, DEFAULT_SINGLE_FADE);
+      const guardOn = geoNormalGuard !== false;
+      const result = await bakeProjection({ renderer, meshes: bakeMeshes(projectionSnapshot), clipPlane: bakeClip(projectionSnapshot), camera: projectionSnapshot?.camera || camera, viewportAspect: projectionSnapshot?.aspect, image: pending.image, size, channel, scale, offsetX, offsetY, rotation, flipY, uvDown, normalSpace, fade: resolvedFade, geoNormalGuard: guardOn, edgeFeather: edgeFeather || projectionSnapshot?.edgeFeather || 0 });
       const entries = result.map(e => ({ key: `${e.mesh.uuid}:${e.materialIndex}`, canvas: e.canvas }));
       if (!entries.length) throw new Error('没有可投射的 UV 网格。');
-      const layerId = addLayer(entries, channel, `${channel === 'normal' ? '法线投射' : '颜色投射'} · ${pending.name}`, channel === 'normal' && normalBlend, { sourceImage: pending.image, sourceUrl: pending.url, normalRecipe, replaceId, recordHistory });
+      const recipeToSave = normalRecipe ? { ...normalRecipe, fade: normalRecipe.fade || resolvedFade } : null;
+      const layerId = addLayer(entries, channel, `${channel === 'normal' ? '法线投射' : '颜色投射'} · ${pending.name}`, channel === 'normal' && normalBlend, { sourceImage: pending.image, sourceUrl: pending.url, normalRecipe: recipeToSave, replaceId, recordHistory });
       notify(`已烘焙 ${size} × ${size} ${channel === 'normal' ? '法线' : '颜色'}贴图，可旋转模型检查。`);
       return layerId;
     } catch (error) { throw explainGPUError(error, size); } finally { busy = false; releaseControls(); setRender(previousMode); }
@@ -926,6 +949,8 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         flipY: false,
         uvDown,
         normalSpace: 'tangent',
+        fade: resolveFadeParam(recipe.fade, DEFAULT_SINGLE_FADE),
+        geoNormalGuard: true,
         edgeFeather: snap?.edgeFeather || 0,
       });
       const entries = result.map(e => ({ key: `${e.mesh.uuid}:${e.materialIndex}`, canvas: e.canvas }));
@@ -1052,11 +1077,16 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     targetCamera.updateProjectionMatrix();targetCamera.updateMatrixWorld();
     try { return renderSnapshot(targetCamera); } finally { releaseControls(); }
   }
-  // Six axis views. Orthographic keeps texel density even across the model, which suits merged projection.
+  // 六个正轴视角 + 四个水平斜 45° 补投视角（防陡坡掠射角拉丝），默认仍以六正轴保证兼容与省额。
+  const DEFAULT_SIX_FACES = ['front', 'back', 'left', 'right', 'top', 'bottom'];
   const FACES = {
     front: { dir: [0, 0, 1], up: [0, 1, 0] }, back: { dir: [0, 0, -1], up: [0, 1, 0] },
     left: { dir: [-1, 0, 0], up: [0, 1, 0] }, right: { dir: [1, 0, 0], up: [0, 1, 0] },
     top: { dir: [0, 1, 0], up: [0, 0, -1] }, bottom: { dir: [0, -1, 0], up: [0, 0, 1] },
+    front_left: { dir: [-Math.SQRT1_2, 0, Math.SQRT1_2], up: [0, 1, 0] },
+    front_right: { dir: [Math.SQRT1_2, 0, Math.SQRT1_2], up: [0, 1, 0] },
+    back_left: { dir: [-Math.SQRT1_2, 0, -Math.SQRT1_2], up: [0, 1, 0] },
+    back_right: { dir: [Math.SQRT1_2, 0, -Math.SQRT1_2], up: [0, 1, 0] },
   };
   /** 计算当前可见部件的紧密包围盒（单独编辑某一分件时自动满帧取景，提升 4K 像素利用率）。 */
   function modelBounds() {
@@ -1080,7 +1110,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     half *= 1.06; Object.assign(cam, { left: -half, right: half, top: half, bottom: -half }); cam.updateProjectionMatrix();
     return cam;
   }
-  function captureFaces(faces = Object.keys(FACES)) {
+  function captureFaces(faces = DEFAULT_SIX_FACES) {
     if (!model) throw new Error('请先导入模型。');
     return faces.map(face => ({ face, ...renderSnapshot(faceCamera(face)) }));
   }
@@ -1100,18 +1130,21 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     const alpha = ctx.getImageData(0, 0, size, size).data; c.width = c.height = 0; return alpha;
   }
   // Bakes several view images into one layer. Each texel takes a facing-weighted average, so overlaps blend instead of seaming.
-  async function projectViews({ views = [], size = 4096, channel = 'color', normalSpace = 'view', replaceId = null, name = '多视角投射', fillOnly = false, normalBlend = false } = {}) {
+  async function projectViews({ views = [], size = 4096, channel = 'color', normalSpace = 'view', replaceId = null, name = '多视角投射', fillOnly = false, normalBlend = false, fade = null, geoNormalGuard = true } = {}) {
     const usable = views.filter(v => v?.image && v.snapshot?.camera);
     if (!usable.length) throw new Error('没有可投射的视角图片。');
     if (usable.some(v => v.snapshot.modelId !== model.uuid)) throw new Error('这些视角图片属于之前的模型，请重新生成。');
     if (busy) throw new Error('正在处理贴图，请稍候。');
     checkBakeSize(renderer, size); ensureMemory(size, 'bake');
+    const hasDiag = usable.some(v => /_(left|right)$/i.test(String(v.snapshot?.face || v.face || '')) && /^(front|back)_/i.test(String(v.snapshot?.face || v.face || '')));
+    const resolvedFade = fade ? resolveFadeParam(fade, DEFAULT_MULTI_FADE) : (hasDiag || usable.length >= 7 ? DEFAULT_DIAGONAL_MULTI_FADE : DEFAULT_MULTI_FADE);
+    const guardOn = geoNormalGuard !== false;
     busy = true; const previousMode = renderMode, acc = new Map();
     try {
       setRender('MAT');
       for (const view of usable) {
         const image = await imageOf(view.image);
-        const result = await bakeProjection({ renderer, meshes: bakeMeshes(view.snapshot), clipPlane: bakeClip(view.snapshot), camera: view.snapshot.camera, viewportAspect: 1, image, size, channel, uvDown, normalSpace: view.normalSpace || normalSpace, fade: [.15, .97], raw: true });
+        const result = await bakeProjection({ renderer, meshes: bakeMeshes(view.snapshot), clipPlane: bakeClip(view.snapshot), camera: view.snapshot.camera, viewportAspect: 1, image, size, channel, uvDown, normalSpace: view.normalSpace || normalSpace, fade: resolvedFade, geoNormalGuard: guardOn, raw: true });
         for (const e of result) {
           const key = `${e.mesh.uuid}:${e.materialIndex}`;
           let a = acc.get(key); if (!a) acc.set(key, a = { color: new Uint8ClampedArray(size * size * 4), weight: new Float32Array(size * size) });
@@ -1122,7 +1155,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       const entries = [...acc].map(([key, a]) => {
         const canvas = canvasOf(size), ctx = canvas.getContext('2d');
         if (!ctx) throw new Error(`浏览器无法创建 ${size}×${size} 画布（内存不足），请改用较低尺寸。`);
-        const pixels = finishAccumulator(a, { normal: channel === 'normal' });
+        const pixels = finishAccumulator(a, { normal: channel === 'normal', full: 0.42 });
         // Fill-only: keep what earlier layers already painted, and only add where they left gaps.
         if (fillOnly) { const covered = existingCoverage(key, channel, size, replaceId); if (covered) for (let p = 3; p < pixels.length; p += 4) pixels[p] = pixels[p] * (255 - covered[p]) / 255; }
         ctx.putImageData(new ImageData(pixels, size, size), 0, 0);
@@ -1314,7 +1347,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     try {
       const img = await imageOf(image);
       camera.updateMatrixWorld(true);
-      const res = await bakeProjection({ renderer, meshes: bakeMeshes(null), clipPlane: bakeClip(null), camera, viewportAspect: aspect, image: img, size, channel: 'color', fade: [.05, .25] });
+      const res = await bakeProjection({ renderer, meshes: bakeMeshes(null), clipPlane: bakeClip(null), camera, viewportAspect: aspect, image: img, size, channel: 'color', fade: [.05, .25], geoNormalGuard: false });
       ormHistory.push(usable.map(r => ({ r, prev: r.ormPaint ? { size: r.ormPaint.size, data: r.ormPaint.data.slice() } : null }))); if (ormHistory.length > 20) ormHistory.shift();
       for (const e of res) {
         const r = records.find(x => x.key === `${e.mesh.uuid}:${e.materialIndex}`); if (!r) continue;
@@ -1351,7 +1384,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       const img = await imageOf(image);
       camera.updateMatrixWorld(true);
       setRender('MAT');
-      const res = await bakeProjection({ renderer, meshes: bakeMeshes(null), clipPlane: bakeClip(null), camera, viewportAspect: aspect, image: img, size, channel: 'normal', uvDown, normalSpace: 'tangent', fade: [.05, .25], raw: true });
+      const res = await bakeProjection({ renderer, meshes: bakeMeshes(null), clipPlane: bakeClip(null), camera, viewportAspect: aspect, image: img, size, channel: 'normal', uvDown, normalSpace: 'tangent', fade: [.05, .25], geoNormalGuard: false, raw: true });
       const prevTop = layers.at(-1);
       const canMerge = !!(prevTop?.isSculptLayer && prevTop.visible && prevTop.entries?.[0]?.canvas?.width === size);
       const entryMap = new Map();
@@ -1486,6 +1519,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         channel: 'color',
         uvDown,
         fade: [.05, .25],
+        geoNormalGuard: false,
         raw: true,
       });
       ensureLayerMaskEntries(layer);

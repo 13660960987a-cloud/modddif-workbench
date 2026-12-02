@@ -7,6 +7,10 @@ const VIEW_NOTES={
   right:'Image 1 is a SIDE view of the target from its right, orthographic. Design that side consistently with the reference.',
   top:'Image 1 is the TOP view of the target looking straight down, orthographic. Design the top surfaces consistently with the reference.',
   bottom:'Image 1 is the BOTTOM view of the target looking straight up, orthographic. Design the underside consistently with the reference.',
+  front_left:'Image 1 is a THREE-QUARTER diagonal view (FRONT-LEFT 45°) of the target, orthographic. Render crisp, unstretched surface texture across brow ridges, horn roots, cheeks, and oblique slopes visible at 45°.',
+  front_right:'Image 1 is a THREE-QUARTER diagonal view (FRONT-RIGHT 45°) of the target, orthographic. Render crisp, unstretched surface texture across brow ridges, horn roots, cheeks, and oblique slopes visible at 45°.',
+  back_left:'Image 1 is a THREE-QUARTER rear diagonal view (BACK-LEFT 45°) of the target, orthographic. Keep seam transitions and oblique side details clean and unstretched.',
+  back_right:'Image 1 is a THREE-QUARTER rear diagonal view (BACK-RIGHT 45°) of the target, orthographic. Keep seam transitions and oblique side details clean and unstretched.',
 };
 const REF_ROLE_LABELS={
   auto:'general appearance reference',
@@ -30,10 +34,25 @@ export function buildReferenceGuide(references=[],view='',primaryIndex=0){
   }
   const lines=references.map((r,i)=>`- Image ${i+2}: ${REF_ROLE_LABELS[r?.role]||REF_ROLE_LABELS.auto}`);
   const matchIdx=view?references.findIndex(r=>r?.role===view):-1;
+  const diagParts=view&&/^(front|back)_(left|right)$/i.test(view)?view.toLowerCase().split('_'):null;
   const pIdx=(primaryIndex>=0&&primaryIndex<references.length)?primaryIndex:0;
   let focus='';
   if(matchIdx>=0){
     focus=`\nPrioritize Image ${matchIdx+2} (${REF_ROLE_LABELS[view]}) for this ${view.toUpperCase()} view while staying consistent with all other reference images.`;
+  }else if(diagParts){
+    const idxA=references.findIndex(r=>r?.role===diagParts[0]);
+    const idxB=references.findIndex(r=>r?.role===diagParts[1]);
+    if(idxA>=0&&idxB>=0){
+      focus=`\nBridge Image ${idxA+2} (${REF_ROLE_LABELS[diagParts[0]]}) and Image ${idxB+2} (${REF_ROLE_LABELS[diagParts[1]]}) seamlessly for this ${view.toUpperCase()} 3/4 view while staying consistent with all other reference images.`;
+    }else if(idxA>=0||idxB>=0){
+      const k=idxA>=0?idxA:idxB;
+      const rRole=references[k]?.role||'auto';
+      focus=`\nPrioritize Image ${k+2} (${REF_ROLE_LABELS[rRole]||REF_ROLE_LABELS.auto}) as the PRIMARY guide for this ${view.toUpperCase()} 3/4 view while staying consistent with all other reference images.`;
+    }else{
+      const pRole=references[pIdx]?.role||'auto';
+      const pLabel=REF_ROLE_LABELS[pRole]||REF_ROLE_LABELS.auto;
+      focus=`\nPrioritize Image ${pIdx+2} (${pLabel}) as the PRIMARY reference for this ${view.toUpperCase()} view while staying consistent with all other reference images.`;
+    }
   }else{
     const pRole=references[pIdx]?.role||'auto';
     const pLabel=REF_ROLE_LABELS[pRole]||REF_ROLE_LABELS.auto;
