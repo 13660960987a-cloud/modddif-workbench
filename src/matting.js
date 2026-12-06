@@ -289,15 +289,38 @@ function maskBounds(mask, size) {
 }
 
 /**
- * 基于轮廓 IoU（含外缘及眼洞等内部孔洞）估计生成图相对 3D 锁定视角掩膜的最优缩放与平移。
- * 用于自动修正网页端或 API 生图被参考图构图带偏引起的放大/缩小和上下左右漂移。
+ * 计算将任意宽高比图像等比居中（contain）放入 targetSize × targetSize 正方形画布的绘制矩形，
+ * 避免对非 1:1 回图直接拉伸采样或叠图造成的脸部压扁畸变。
+ * @param {number} srcW 源图宽度
+ * @param {number} srcH 源图高度
+ * @param {number} targetSize 目标正方形边长
+ * @returns {{dx:number,dy:number,dw:number,dh:number}}
+ */
+export function computeContainSquareRect(srcW, srcH, targetSize) {
+  const sw = Math.max(1, Number(srcW) || 1);
+  const sh = Math.max(1, Number(srcH) || 1);
+  const ts = Math.max(1, Number(targetSize) || 1);
+  const scale = Math.min(ts / sw, ts / sh);
+  const dw = sw * scale;
+  const dh = sh * scale;
+  return {
+    dx: (ts - dw) * 0.5,
+    dy: (ts - dh) * 0.5,
+    dw,
+    dh,
+  };
+}
+
+/**
+ * 基于轮廓 IoU（含外缘及眼洞等内部孔洞）估计生成图相对 3D 锁定视角掩膜的最优缩放、平移与小角度旋转纠偏。
+ * 支持跨投影缩放（如满屏正交透明 PNG 自动缩放到工作台透视视口比例，范围 0.35–2.50）以及 ±8° 歪斜纠偏。
  * @param {Uint8Array} srcMask 源图二值掩膜（长度 size*size）
  * @param {Uint8Array} dstMask 3D 视角二值掩膜（长度 size*size）
  * @param {number} size 采样正方形边长
- * @returns {{applied:boolean,sx:number,sy:number,tx:number,ty:number,beforeIoU:number,afterIoU:number,reason?:string}}
+ * @returns {{applied:boolean,sx:number,sy:number,tx:number,ty:number,rotDeg:number,beforeIoU:number,afterIoU:number,reason?:string}}
  */
 export function estimateSilhouetteAlignment(srcMask, dstMask, size) {
-  const skipped = { applied: false, sx: 1, sy: 1, tx: 0, ty: 0, beforeIoU: 0, afterIoU: 0, reason: 'skipped' };
+  const skipped = { applied: false, sx: 1, sy: 1, tx: 0, ty: 0, rotDeg: 0, beforeIoU: 0, afterIoU: 0, reason: 'skipped' };
   const total = size * size;
   if (!total || srcMask?.length !== total || dstMask?.length !== total) return skipped;
 
@@ -320,21 +343,47 @@ export function estimateSilhouetteAlignment(srcMask, dstMask, size) {
   const srcShare = srcCount / total, dstShare = dstCount / total;
   if (srcShare < 0.01 || dstShare < 0.01 || srcShare > 0.92 || dstShare > 0.92) return skipped;
 
-  const scoreIoU = (sx, sy, tx, ty) => {
+  const scoreIoU = (sx, sy, tx, ty, rotDeg = 0) => {
     const invX = 1 / sx, invY = 1 / sy, half = size * 0.5;
     const txPx = tx * size, tyPx = ty * size;
     let inter = 0, union = 0;
-    for (let y = 0; y < size; y++) {
-      const syIdx = Math.round((y + 0.5 - half - tyPx) * invY + half - 0.5);
-      const dRow = y * size;
-      const sRow = (syIdx >= 0 && syIdx < size) ? syIdx * size : -1;
-      for (let x = 0; x < size; x++) {
-        const dVal = dstMask[dRow + x] ? 1 : 0;
-        let sVal = 0;
-        if (sRow >= 0) {
-          const sxIdx = Math.round((x + 0.5 - half - txPx) * invX + half - 0.5);
-          if (sxIdx >= 0 && sxIdx < size && srcMask[sRow + sxIdx]) sVal = 1;
+
+    if (Math.abs(rotDeg) < 1e-4) {
+      for (let y = 0; y < size; y++) {
+        const syIdx = Math.round((y + 0.5 - half - tyPx) * invY + half - 0.5);
+        const dRow = y * size;
+        const sRow = (syIdx >= 0 && syIdx < size) ? syIdx * size : -1;
+        for (let x = 0; x < size; x++) {
+          const dVal = dstMask[dRow + x] ? 1 : 0;
+          let sVal = 0;
+          if (sRow >= 0) {
+            const sxIdx = Math.round((x + 0.5 - half - txPx) * invX + half - 0.5);
+            if (sxIdx >= 0 && sxIdx < size && srcMask[sRow + sxIdx]) sVal = 1;
+          }
+          if (dVal | sVal) {
+            union++;
+            if (dVal & sVal) inter++;
+          }
         }
+      }
+      return union ? inter / union : 0;
+    }
+
+    // 逆变换顺序：先减去平移、逆旋转，再逆缩放到源画布坐标，与 Canvas transform (translate → rotate → scale) 严格一致
+    const rad = (rotDeg * Math.PI) / 180;
+    const cosA = Math.cos(rad);
+    const sinA = Math.sin(rad);
+    for (let y = 0; y < size; y++) {
+      const dy = y + 0.5 - half - tyPx;
+      const dRow = y * size;
+      for (let x = 0; x < size; x++) {
+        const dx = x + 0.5 - half - txPx;
+        const rx = dx * cosA + dy * sinA;
+        const ry = -dx * sinA + dy * cosA;
+        const sxIdx = Math.round(rx * invX + half - 0.5);
+        const syIdx = Math.round(ry * invY + half - 0.5);
+        const dVal = dstMask[dRow + x] ? 1 : 0;
+        const sVal = (sxIdx >= 0 && sxIdx < size && syIdx >= 0 && syIdx < size && srcMask[syIdx * size + sxIdx]) ? 1 : 0;
         if (dVal | sVal) {
           union++;
           if (dVal & sVal) inter++;
@@ -344,9 +393,10 @@ export function estimateSilhouetteAlignment(srcMask, dstMask, size) {
     return union ? inter / union : 0;
   };
 
-  const identityIoU = scoreIoU(1, 1, 0, 0);
+  const identityIoU = scoreIoU(1, 1, 0, 0, 0);
   const sb = maskBounds(srcMask, size), db = maskBounds(dstMask, size);
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const MIN_S = 0.35, MAX_S = 2.50, MAX_T = 0.35, MAX_ROT = 8;
   const centerShift = (sx, sy) => [
     ((db.cx / size - 0.5) - (sb.cx / size - 0.5) * sx),
     ((db.cy / size - 0.5) - (sb.cy / size - 0.5) * sy),
@@ -354,20 +404,20 @@ export function estimateSilhouetteAlignment(srcMask, dstMask, size) {
 
   const candidates = [{ sx: 1, sy: 1, tx: 0, ty: 0 }];
   if (sb.w > 0 && sb.h > 0 && db.w > 0 && db.h > 0) {
-    const isoScale = clamp(Math.sqrt((db.w / sb.w) * (db.h / sb.h)), 0.65, 1.45);
+    const isoScale = clamp(Math.sqrt((db.w / sb.w) * (db.h / sb.h)), MIN_S, MAX_S);
     const [txIso, tyIso] = centerShift(isoScale, isoScale);
     candidates.push({ sx: isoScale, sy: isoScale, tx: txIso, ty: tyIso });
 
-    const sxBox = clamp(db.w / sb.w, 0.65, 1.45);
-    const syBox = clamp(clamp(db.h / sb.h, sxBox * 0.92, sxBox * 1.08), 0.65, 1.45);
+    const sxBox = clamp(db.w / sb.w, MIN_S, MAX_S);
+    const syBox = clamp(clamp(db.h / sb.h, sxBox * 0.92, sxBox * 1.08), MIN_S, MAX_S);
     const [txBox, tyBox] = centerShift(sxBox, syBox);
     candidates.push({ sx: sxBox, sy: syBox, tx: txBox, ty: tyBox });
   }
 
   let best = candidates[0], bestIoU = identityIoU;
   for (const cand of candidates) {
-    if (Math.abs(cand.tx) > 0.25 || Math.abs(cand.ty) > 0.25) continue;
-    const sc = scoreIoU(cand.sx, cand.sy, cand.tx, cand.ty);
+    if (Math.abs(cand.tx) > MAX_T || Math.abs(cand.ty) > MAX_T) continue;
+    const sc = scoreIoU(cand.sx, cand.sy, cand.tx, cand.ty, 0);
     if (sc > bestIoU) {
       best = { ...cand };
       bestIoU = sc;
@@ -375,83 +425,138 @@ export function estimateSilhouetteAlignment(srcMask, dstMask, size) {
   }
 
   let { sx, sy, tx, ty } = best;
-  for (const [ds, dt] of [[0.02, 0.02], [0.008, 0.008], [0.003, 0.003]]) {
-    for (let iter = 0; iter < 12; iter++) {
+  let rotDeg = 0;
+
+  const refineScaleShift = (steps) => {
+    for (const [ds, dt] of steps) {
+      for (let iter = 0; iter < 12; iter++) {
+        let improved = false;
+        const dirs = [
+          [ds, ds, 0, 0], [-ds, -ds, 0, 0],
+          [ds, 0, 0, 0], [-ds, 0, 0, 0],
+          [0, ds, 0, 0], [0, -ds, 0, 0],
+          [0, 0, dt, 0], [0, 0, -dt, 0],
+          [0, 0, 0, dt], [0, 0, 0, -dt],
+        ];
+        for (const [dSx, dSy, dTx, dTy] of dirs) {
+          const nsx = sx + dSx, nsy = sy + dSy, ntx = tx + dTx, nty = ty + dTy;
+          if (nsx < MIN_S || nsx > MAX_S || nsy < MIN_S || nsy > MAX_S) continue;
+          if (nsy / nsx < 0.90 || nsy / nsx > 1.11) continue;
+          if (Math.abs(ntx) > MAX_T || Math.abs(nty) > MAX_T) continue;
+          const sc = scoreIoU(nsx, nsy, ntx, nty, rotDeg);
+          if (sc > bestIoU + 1e-5) {
+            sx = nsx; sy = nsy; tx = ntx; ty = nty; bestIoU = sc;
+            improved = true;
+          }
+        }
+        if (!improved) break;
+      }
+    }
+  };
+
+  // 第 1 阶段：快速无旋转缩放/平移收敛
+  refineScaleShift([[0.03, 0.03], [0.01, 0.01], [0.004, 0.004]]);
+
+  // 第 2 阶段：小角度旋转纠偏（±8° 内逐步细化）并联合微调偏移/缩放
+  for (const dr of [2.0, 0.8, 0.3]) {
+    for (let iter = 0; iter < 5; iter++) {
       let improved = false;
-      const dirs = [
-        [ds, ds, 0, 0], [-ds, -ds, 0, 0],
-        [ds, 0, 0, 0], [-ds, 0, 0, 0],
-        [0, ds, 0, 0], [0, -ds, 0, 0],
-        [0, 0, dt, 0], [0, 0, -dt, 0],
-        [0, 0, 0, dt], [0, 0, 0, -dt],
-      ];
-      for (const [dSx, dSy, dTx, dTy] of dirs) {
-        const nsx = sx + dSx, nsy = sy + dSy, ntx = tx + dTx, nty = ty + dTy;
-        if (nsx < 0.65 || nsx > 1.45 || nsy < 0.65 || nsy > 1.45) continue;
-        if (nsy / nsx < 0.90 || nsy / nsx > 1.11) continue;
-        if (Math.abs(ntx) > 0.25 || Math.abs(nty) > 0.25) continue;
-        const sc = scoreIoU(nsx, nsy, ntx, nty);
-        if (sc > bestIoU + 1e-5) {
-          sx = nsx; sy = nsy; tx = ntx; ty = nty; bestIoU = sc;
+      for (const nRot of [rotDeg - dr, rotDeg + dr]) {
+        if (Math.abs(nRot) > MAX_ROT) continue;
+        const sc = scoreIoU(sx, sy, tx, ty, nRot);
+        if (sc > bestIoU + 1e-4) {
+          rotDeg = nRot;
+          bestIoU = sc;
           improved = true;
         }
       }
       if (!improved) break;
     }
   }
+  if (Math.abs(rotDeg) > 1e-4) {
+    refineScaleShift([[0.006, 0.006], [0.002, 0.002]]);
+  }
 
   const gain = bestIoU - identityIoU;
-  const delta = Math.max(Math.abs(sx - 1), Math.abs(sy - 1), Math.abs(tx), Math.abs(ty));
+  const delta = Math.max(Math.abs(sx - 1), Math.abs(sy - 1), Math.abs(tx), Math.abs(ty), Math.abs(rotDeg) / 45);
   if (bestIoU >= 0.70 && (gain >= 0.012 || (gain >= 0.006 && delta >= 0.015))) {
-    return { applied: true, sx, sy, tx, ty, beforeIoU: identityIoU, afterIoU: bestIoU };
+    return {
+      applied: true,
+      sx,
+      sy,
+      tx,
+      ty,
+      rotDeg: Number(rotDeg.toFixed(2)),
+      beforeIoU: identityIoU,
+      afterIoU: bestIoU,
+    };
   }
-  return { applied: false, sx: 1, sy: 1, tx: 0, ty: 0, beforeIoU: identityIoU, afterIoU: identityIoU };
+  return { applied: false, sx: 1, sy: 1, tx: 0, ty: 0, rotDeg: 0, beforeIoU: identityIoU, afterIoU: identityIoU };
 }
 
 /**
- * 将已抠底/透明 PNG 图像按 3D 视角轮廓掩膜做亚像素级缩放与偏移重采样，修正构图漂移。
+ * 将已抠底/透明 PNG 图像等比居中归一化到 1:1 正方形并按 3D 视角轮廓掩膜做亚像素级缩放、平移与旋转纠偏。
  * @param {string} imageUrl 含透明通道的 PNG DataURL
  * @param {string} maskUrl 3D 锁定视角轮廓 PNG DataURL
  * @param {object} [options]
  * @param {number} [options.sampleSize] 轮廓采样分辨率
- * @returns {Promise<{url:string,applied:boolean,sx:number,sy:number,tx:number,ty:number,beforeIoU:number,afterIoU:number,reason?:string}>}
+ * @returns {Promise<{url:string,applied:boolean,normalizedSquare:boolean,sx:number,sy:number,tx:number,ty:number,rotDeg:number,beforeIoU:number,afterIoU:number,reason?:string}>}
  */
 export async function alignImageToMask(imageUrl, maskUrl, { sampleSize = 128 } = {}) {
   if (!imageUrl || !maskUrl) {
-    return { url: imageUrl, applied: false, sx: 1, sy: 1, tx: 0, ty: 0, beforeIoU: 0, afterIoU: 0 };
+    return { url: imageUrl, applied: false, normalizedSquare: false, sx: 1, sy: 1, tx: 0, ty: 0, rotDeg: 0, beforeIoU: 0, afterIoU: 0 };
   }
   const [image, mask] = await Promise.all([loadImage(imageUrl), loadImage(maskUrl)]);
-  const srcBuf = pixelsOf(image, sampleSize, sampleSize);
+  const w = image.naturalWidth || image.width;
+  const h = image.naturalHeight || image.height;
+  const isNonSquare = Math.abs(w / Math.max(1, h) - 1) > 0.01;
+
+  // 非 1:1 源图必须先等比居中放入正方形采样缓冲区，绝不直接压扁拉伸
+  const sampleCanvas = Object.assign(document.createElement('canvas'), { width: sampleSize, height: sampleSize });
   const dstBuf = pixelsOf(mask, sampleSize, sampleSize);
   let fit;
   try {
+    const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+    if (!sctx) throw new Error('无法创建采样画布上下文。');
+    const rect = computeContainSquareRect(w, h, sampleSize);
+    sctx.clearRect(0, 0, sampleSize, sampleSize);
+    sctx.drawImage(image, rect.dx, rect.dy, rect.dw, rect.dh);
+    const sd = sctx.getImageData(0, 0, sampleSize, sampleSize).data;
+
     const n = sampleSize * sampleSize;
     const srcMask = new Uint8Array(n), dstMask = new Uint8Array(n);
-    const sd = srcBuf.data.data, dd = dstBuf.data.data;
+    const dd = dstBuf.data.data;
     for (let i = 0; i < n; i++) {
       srcMask[i] = sd[i * 4 + 3] > 127 ? 1 : 0;
       dstMask[i] = dd[i * 4 + 3] > 127 ? 1 : 0;
     }
     fit = estimateSilhouetteAlignment(srcMask, dstMask, sampleSize);
   } finally {
-    releaseCanvas(srcBuf.canvas);
+    releaseCanvas(sampleCanvas);
     releaseCanvas(dstBuf.canvas);
   }
 
-  if (!fit.applied) return { url: imageUrl, ...fit };
+  if (!fit.applied && !isNonSquare) {
+    return { url: imageUrl, normalizedSquare: false, ...fit };
+  }
 
-  const w = image.naturalWidth || image.width;
-  const h = image.naturalHeight || image.height;
-  const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
+  const outSize = Math.max(w, h);
+  const canvas = Object.assign(document.createElement('canvas'), { width: outSize, height: outSize });
   try {
     const ctx = canvas.getContext('2d');
-    if (!ctx) return { url: imageUrl, ...fit, applied: false };
+    if (!ctx) return { url: imageUrl, normalizedSquare: false, ...fit, applied: false };
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.translate(w * 0.5 + fit.tx * w, h * 0.5 + fit.ty * h);
-    ctx.scale(fit.sx, fit.sy);
-    ctx.drawImage(image, -w * 0.5, -h * 0.5, w, h);
-    return { url: canvas.toDataURL('image/png'), ...fit };
+    const outRect = computeContainSquareRect(w, h, outSize);
+    if (fit.applied) {
+      ctx.translate(outSize * 0.5 + fit.tx * outSize, outSize * 0.5 + fit.ty * outSize);
+      if (Math.abs(fit.rotDeg) > 1e-4) ctx.rotate((fit.rotDeg * Math.PI) / 180);
+      ctx.scale(fit.sx, fit.sy);
+      ctx.drawImage(image, outRect.dx - outSize * 0.5, outRect.dy - outSize * 0.5, outRect.dw, outRect.dh);
+    } else {
+      ctx.drawImage(image, outRect.dx, outRect.dy, outRect.dw, outRect.dh);
+    }
+    return { url: canvas.toDataURL('image/png'), normalizedSquare: isNonSquare, ...fit };
   } finally {
     releaseCanvas(canvas);
   }

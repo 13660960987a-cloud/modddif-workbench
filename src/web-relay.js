@@ -15,19 +15,50 @@ import { buildGenerationPrompt } from './generation-prompts.js';
  * @param {Record<string, string>} [options.roleMap] 角色中文名称映射表
  * @returns {Array<{ index: number, kind: 'viewport'|'reference', badge: string, title: string, roleLabel: string, dataUrl: string, fileName: string, isPrimary: boolean }>}
  */
-export function buildWebRelayItems({ viewportImage = '', transparentViewport = false, references = [], roleMap = {}, fromColorMap = false } = {}) {
+export function buildWebRelayItems({ viewportImage = '', transparentViewport = false, stripTexture = false, tightOrtho = false, depthImage = '', normalImage = '', references = [], roleMap = {}, fromColorMap = false } = {}) {
   const items = [];
   if (viewportImage) {
+    const orthoTag = tightOrtho ? ' · 正交紧裁切' : '';
     items.push({
       index: 1,
       kind: 'viewport',
       badge: fromColorMap ? '图 1 · 已上色颜色基准' : '图 1 · 必发视角基准',
       title: fromColorMap
-        ? '已上色透明底颜色视图 (1536×1536 PNG)'
-        : (transparentViewport ? '透明底无光视角图 (1536×1536 PNG)' : '无光基准视角图 (1536×1536)'),
+        ? `已上色透明底颜色视图${orthoTag} (1536×1536 PNG)`
+        : (transparentViewport
+          ? (stripTexture ? `纯雕塑透明底视角图${orthoTag} (1536×1536 PNG)` : `透明底无光视角图${orthoTag} (1536×1536 PNG)`)
+          : `无光基准视角图${orthoTag} (1536×1536)`),
       roleLabel: fromColorMap ? '待转高度图颜色视角' : '待上色模型视角',
       dataUrl: viewportImage,
       fileName: fromColorMap ? '映纹-图1-颜色视角基准.png' : '映纹-图1-视角基准.png',
+      isPrimary: false,
+    });
+  }
+
+  if (depthImage) {
+    const idx = items.length + 1;
+    items.push({
+      index: idx,
+      kind: 'guide',
+      badge: `图 ${idx} · 几何锁 Depth`,
+      title: '线性深度图 · 轮廓与五官定位 (Depth)',
+      roleLabel: '几何深度锁',
+      dataUrl: depthImage,
+      fileName: `映纹-图${idx}-几何锁Depth.png`,
+      isPrimary: false,
+    });
+  }
+
+  if (normalImage) {
+    const idx = items.length + 1;
+    items.push({
+      index: idx,
+      kind: 'guide',
+      badge: `图 ${idx} · 几何锁 Normal`,
+      title: '视角法线图 · 立体朝向硬约束 (Normal)',
+      roleLabel: '几何法线锁',
+      dataUrl: normalImage,
+      fileName: `映纹-图${idx}-几何锁Normal.png`,
       isPrimary: false,
     });
   }
@@ -54,7 +85,7 @@ export function buildWebRelayItems({ viewportImage = '', transparentViewport = f
 
 /**
  * 构建适合直接粘贴到 ChatGPT / Gemini 网页端的完整对齐提示词。
- * 明确标注每张上传图的编号职责，颜色通道强约束输出真透明底 PNG，并兼容法线与自发光通道。
+ * 明确标注每张上传图的编号职责，颜色通道强约束输出真透明底 PNG，并兼容法线、自发光及几何深度/法线锁图。
  * @param {object} [options]
  * @returns {string}
  */
@@ -62,33 +93,70 @@ export function buildWebRelayPrompt({
   channel = 'color',
   normalMode = 'normal',
   extra = '',
+  view = '',
   closeup = false,
   references = [],
   primaryIndex = 0,
   refOnlyActive = false,
   fromColorMap = false,
+  cameraPose = null,
+  guideShading = false,
+  stripTexture = false,
+  tightOrtho = false,
+  hasDepthGuide = false,
+  hasNormalGuide = false,
 } = {}) {
-  const basePrompt = buildGenerationPrompt({ channel, normalMode, extra, closeup, references, primaryIndex, fromColorMap });
+  const depthIndex = hasDepthGuide ? 2 : -1;
+  const normalIndex = hasNormalGuide ? (hasDepthGuide ? 3 : 2) : -1;
+  const refStartIndex = 2 + (hasDepthGuide ? 1 : 0) + (hasNormalGuide ? 1 : 0);
+  const basePrompt = buildGenerationPrompt({
+    channel,
+    normalMode,
+    extra,
+    view,
+    closeup,
+    references,
+    primaryIndex,
+    fromColorMap,
+    cameraPose,
+    guideShading,
+    stripTexture,
+    transparentBackground: channel === 'color',
+    tightOrtho,
+    hasDepthGuide,
+    hasNormalGuide,
+    depthIndex: depthIndex > 0 ? depthIndex : 2,
+    normalIndex: normalIndex > 0 ? normalIndex : 3,
+    refStartIndex,
+  });
+  const orthoClause = tightOrtho ? ' tight-cropped orthographic' : '';
   const headerLines = ['[Web Image Generation Relay — Attach images in this exact order]'];
   if (channel === 'normal' && normalMode === 'height' && fromColorMap) {
-    headerLines.push('- Image 1: The transparent-background, already-textured BASE-COLOR 3D model viewport render to semantically convert into a pixel-aligned grayscale relief height map (STRICT GEOMETRY, SCALE, POSITION & SILHOUETTE LOCK).');
+    headerLines.push(`- Image 1: The transparent-background, already-textured${orthoClause} BASE-COLOR 3D model viewport render to semantically convert into a pixel-aligned grayscale relief height map (STRICT GEOMETRY, SCALE, POSITION & SILHOUETTE LOCK).`);
   } else if (channel === 'normal' && normalMode === 'height') {
-    headerLines.push('- Image 1: The transparent-background PNG 3D model viewport render to convert into a grayscale relief height map (STRICT GEOMETRY, SCALE, POSITION & SILHOUETTE LOCK).');
+    headerLines.push(`- Image 1: The transparent-background PNG${orthoClause} 3D model viewport render to convert into a grayscale relief height map (STRICT GEOMETRY, SCALE, POSITION & SILHOUETTE LOCK).`);
   } else if (channel === 'normal') {
-    headerLines.push('- Image 1: The 3D model viewport render to convert into a view-space normal map (STRICT GEOMETRY & SILHOUETTE LOCK).');
+    headerLines.push(`- Image 1: The${orthoClause} 3D model viewport render to convert into a view-space normal map (STRICT GEOMETRY & SILHOUETTE LOCK).`);
   } else if (channel === 'emissive') {
-    headerLines.push('- Image 1: The 3D model viewport render to generate an emission mask for (STRICT GEOMETRY & SILHOUETTE LOCK).');
+    headerLines.push(`- Image 1: The${orthoClause} 3D model viewport render to generate an emission mask for (STRICT GEOMETRY & SILHOUETTE LOCK).`);
   } else {
-    headerLines.push('- Image 1: The transparent-background PNG 3D model viewport render to repaint (STRICT GEOMETRY, SCALE, POSITION & SILHOUETTE LOCK).');
+    headerLines.push(`- Image 1: The transparent-background PNG${orthoClause} 3D model viewport render to repaint (STRICT GEOMETRY, SCALE, POSITION & SILHOUETTE LOCK).`);
+  }
+
+  if (hasDepthGuide) {
+    headerLines.push(`- Image ${depthIndex}: Linear DEPTH control map of Image 1 (white = nearest relief, black = distant/background; lock exact 3D contours, nose projection, eye depth & silhouette).`);
+  }
+  if (hasNormalGuide) {
+    headerLines.push(`- Image ${normalIndex}: View-space NORMAL control map of Image 1 (RGB surface orientation; lock exact brow, eyelid, nostril, lip & cheek surface angles).`);
   }
 
   if (references.length === 1) {
-    headerLines.push('- Image 2: The PRIMARY appearance reference.');
+    headerLines.push(`- Image ${refStartIndex}: The PRIMARY appearance reference.`);
   } else if (references.length > 1) {
     const pIdx = (primaryIndex >= 0 && primaryIndex < references.length) ? primaryIndex : 0;
     references.forEach((r, i) => {
       const roleDesc = r?.role && r.role !== 'auto' ? `${r.role} reference` : 'appearance reference';
-      headerLines.push(`- Image ${i + 2}: ${i === pIdx ? 'PRIMARY ' : 'Secondary '}${roleDesc}.`);
+      headerLines.push(`- Image ${i + refStartIndex}: ${i === pIdx ? 'PRIMARY ' : 'Secondary '}${roleDesc}.`);
     });
     if (refOnlyActive) {
       headerLines.push('(Only the selected primary reference is attached for this request.)');

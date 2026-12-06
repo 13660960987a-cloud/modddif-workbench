@@ -102,4 +102,70 @@ test('buildWebRelayPrompt 生成网页端上传顺序说明、主参考优先级
   assert.match(fromColorPrompt, /COLOR-MAP-TO-HEIGHT CONVERTER/);
   assert.match(fromColorPrompt, /STRICT PIGMENT SEPARATION/);
   assert.doesNotMatch(fromColorPrompt, /\bImage 2\b/);
+
+  const obliquePose = { yawDeg: 38, pitchDeg: 18, nearestView: 'front_right', isOffAxis: true, isOrthographic: false };
+  const obliqueRelayPrompt = buildWebRelayPrompt({
+    channel: 'color',
+    references: [{ role: 'front' }],
+    cameraPose: obliquePose,
+    guideShading: true,
+  });
+  assert.match(obliqueRelayPrompt, /CAMERA POSE LOCK/);
+  assert.match(obliqueRelayPrompt, /INTERNAL LANDMARK LOCK/);
+  assert.doesNotMatch(obliqueRelayPrompt, /\b(?:far eye|both eyes)\b/i);
+  assert.match(obliqueRelayPrompt, /38° off-axis/);
+  assert.match(obliqueRelayPrompt, /NEVER turn, straighten, zoom, or frontalize/);
+  assert.match(obliqueRelayPrompt, /GEOMETRY SHADING NOTE/);
+  assert.match(obliqueRelayPrompt, /TRUE TRANSPARENT BACKGROUND/);
+  assert.match(obliqueRelayPrompt, /truly transparent \(alpha = 0\)/);
+  assert.doesNotMatch(obliqueRelayPrompt, /#777777/);
+
+  const clayItems = buildWebRelayItems({
+    viewportImage: 'data:image/png;base64,clay',
+    transparentViewport: true,
+    stripTexture: true,
+  });
+  assert.match(clayItems[0].title, /纯雕塑透明底视角图/);
+
+  const clayRelayPrompt = buildWebRelayPrompt({
+    channel: 'color',
+    references: [{ role: 'front' }],
+    guideShading: true,
+    stripTexture: true,
+  });
+  assert.match(clayRelayPrompt, /untextured neutral clay geometry guide/);
+
+  const geoItems = buildWebRelayItems({
+    viewportImage: 'data:image/png;base64,base',
+    transparentViewport: true,
+    tightOrtho: true,
+    depthImage: 'data:image/png;base64,depth',
+    normalImage: 'data:image/png;base64,normal',
+    references: [{ id: 'f', name: '正面.png', role: 'front', dataUrl: 'data:image/png;base64,ref' }],
+    roleMap: { front: '正面', auto: '通用' },
+  });
+  assert.equal(geoItems.length, 4);
+  assert.match(geoItems[0].title, /正交紧裁切/);
+  assert.equal(geoItems[1].kind, 'guide');
+  assert.equal(geoItems[1].index, 2);
+  assert.match(geoItems[1].badge, /图 2 · 几何锁 Depth/);
+  assert.equal(geoItems[2].kind, 'guide');
+  assert.equal(geoItems[2].index, 3);
+  assert.match(geoItems[2].badge, /图 3 · 几何锁 Normal/);
+  assert.equal(geoItems[3].index, 4);
+  assert.match(geoItems[3].badge, /★ 图 4 · 主参考/);
+
+  const geoPrompt = buildWebRelayPrompt({
+    channel: 'color',
+    tightOrtho: true,
+    hasDepthGuide: true,
+    hasNormalGuide: true,
+    references: [{ role: 'front' }],
+  });
+  assert.match(geoPrompt, /tight-cropped orthographic/);
+  assert.match(geoPrompt, /- Image 2: Linear DEPTH control map/);
+  assert.match(geoPrompt, /- Image 3: View-space NORMAL control map/);
+  assert.match(geoPrompt, /- Image 4: The PRIMARY appearance reference/);
+  assert.match(geoPrompt, /TIGHT ORTHOGRAPHIC FRAMING/);
+  assert.match(geoPrompt, /GEOMETRIC CONTROL LOCK/);
 });

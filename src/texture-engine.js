@@ -286,6 +286,8 @@ export async function bakeProjection({ renderer, meshes, camera, image, size = 4
   const aspect = viewportAspect || viewport.x / viewport.y;
   const imageAspect = (image.naturalWidth || image.width) / (image.naturalHeight || image.height);
   const fit = imageAspect > aspect ? new THREE.Vector2(1, aspect / imageAspect) : new THREE.Vector2(imageAspect / aspect, 1);
+  // 与界面中央正方形 #projectionOverlay 的百分比平移保持 1:1 像素对齐，消除宽/竖屏下手动偏移偏差
+  const offsetScale = aspect >= 1 ? new THREE.Vector2(1 / aspect, 1) : new THREE.Vector2(1, aspect);
   camera.updateMatrixWorld(true);
   const matrix = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   const depthWidth = Math.min(4096, Math.max(2048, Math.ceil(viewport.x * 2)));
@@ -304,7 +306,7 @@ export async function bakeProjection({ renderer, meshes, camera, image, size = 4
     uniforms: {
       projectMatrix: { value: matrix }, depthMap: { value: depthTarget.depthTexture }, picture: { value: texture },
       eye: { value: camera.getWorldPosition(new THREE.Vector3()) }, viewDirection: { value: camera.getWorldDirection(new THREE.Vector3()) },
-      orthographic: { value: !!camera.isOrthographicCamera }, fit: { value: fit }, viewportAspect: { value: aspect }, offset: { value: new THREE.Vector2(offsetX, offsetY) },
+      orthographic: { value: !!camera.isOrthographicCamera }, fit: { value: fit }, viewportAspect: { value: aspect }, offset: { value: new THREE.Vector2(offsetX * offsetScale.x, offsetY * offsetScale.y) },
       scale: { value: scale }, angle: { value: rotation * Math.PI / 180 }, opacity: { value: opacity }, normalMode: { value: channel === 'normal' }, normalFlipY: { value: flipY }, uvDown: { value: !!uvDown }, viewSpaceNormal: { value: normalSpace === 'view' }, cameraRotation: { value: new THREE.Matrix3().setFromMatrix4(camera.matrixWorld) },
       fadeStart: { value: fade[0] }, fadeEnd: { value: fade[1] }, geoNormalGuard: { value: !!geoNormalGuard }, edgeFeather: { value: edgeFeather },
       clipOn: { value: !!clipPlane }, clipPlane: { value: clipPlane ? new THREE.Vector4(clipPlane.normal.x, clipPlane.normal.y, clipPlane.normal.z, clipPlane.constant) : new THREE.Vector4() }

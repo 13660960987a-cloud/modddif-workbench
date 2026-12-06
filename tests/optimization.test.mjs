@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sampleBilinearLuminance, detectNativeTransparency, estimateSilhouetteAlignment } from '../src/matting.js';
+import { sampleBilinearLuminance, detectNativeTransparency, estimateSilhouetteAlignment, computeContainSquareRect } from '../src/matting.js';
 import { createSessionGuard } from '../src/session-guard.js';
 import { buildWorkbenchHTML } from '../src/workbench-template.js';
 import { extractReferencedBlobKeys } from '../src/project-store.js';
@@ -112,7 +112,21 @@ test('buildWorkbenchHTML 包含新增原图对比、保存状态与调优默认�
   assert.ok(html.includes('id="heightInvert"'));
   assert.ok(html.includes('id="relayNormalModeBar"'));
   assert.ok(html.includes('id="syncNormalOnProject"'));
+  assert.ok(!html.includes('id="syncNormalOnProject" checked'));
+  assert.ok(html.includes('id="syncNormalBody"'));
   assert.ok(html.includes('id="syncNormalPresets"'));
+  assert.ok(html.includes('id="relayColorModeBar"'));
+  assert.ok(html.includes('id="relayGuideTexBtn"'));
+  assert.ok(html.includes('id="relayGuideClayBtn"'));
+  assert.ok(html.includes('id="relayProjPerspBtn"'));
+  assert.ok(html.includes('id="relayProjOrthoBtn"'));
+  assert.ok(!html.includes('id="pinWarpBox"'));
+  assert.ok(html.includes('id="genEngineSeg"'));
+  assert.ok(html.includes('id="comfyPanel"'));
+  assert.ok(html.includes('id="tightOrthoToggle"'));
+  assert.ok(html.includes('id="strictEditLockToggle"'));
+  assert.ok(html.includes('id="relayTightOrthoToggle"'));
+  assert.ok(html.includes('id="relayGeoGuidesToggle"'));
   assert.ok(html.includes('id="syncNormalStrength"'));
   assert.ok(html.includes('id="jumpNormalAdjustBtn"'));
   assert.ok(html.includes('id="aiColorToNormalBtn"'));
@@ -246,6 +260,81 @@ test('estimateSilhouetteAlignment 精准对齐带双孔面具轮廓的缩放与�
   const closeupMask = new Uint8Array(S * S).fill(1);
   const closeupFit = estimateSilhouetteAlignment(closeupMask, closeupMask, S);
   assert.equal(closeupFit.applied, false);
+});
+
+test('computeContainSquareRect 正确保持非 1:1 图像纵横比并居中嵌入正方形', () => {
+  const portrait = computeContainSquareRect(1024, 1536, 128);
+  assert.equal(portrait.dh, 128);
+  assert.ok(Math.abs(portrait.dw - 128 * (1024 / 1536)) < 1e-6);
+  assert.ok(Math.abs(portrait.dx - (128 - portrait.dw) * 0.5) < 1e-6);
+  assert.equal(portrait.dy, 0);
+
+  const landscape = computeContainSquareRect(1920, 1080, 1024);
+  assert.equal(landscape.dw, 1024);
+  assert.ok(Math.abs(landscape.dh - 1024 * (1080 / 1920)) < 1e-6);
+  assert.equal(landscape.dx, 0);
+  assert.ok(Math.abs(landscape.dy - (1024 - landscape.dh) * 0.5) < 1e-6);
+});
+
+test('estimateSilhouetteAlignment 支持跨投影大比例差 (0.55×) 与小角度歪斜 (+5°) 自动纠偏', () => {
+  const S = 128;
+  const isMaskSolid = (nx, ny) => {
+    const ex = (nx - 0.5) / 0.24;
+    const ey = (ny - 0.5) / 0.34;
+    if (ex * ex + ey * ey > 1) return 0;
+    const lEye = ((nx - 0.39) / 0.05) ** 2 + ((ny - 0.45) / 0.038) ** 2;
+    const rEye = ((nx - 0.61) / 0.05) ** 2 + ((ny - 0.45) / 0.038) ** 2;
+    if (lEye <= 1 || rEye <= 1) return 0;
+    return 1;
+  };
+
+  // 1) 大比例差：满屏正交图 (src 比 dst 大 1/0.55 倍) 对齐工作台透视小视口 (dst)
+  const dstBig = new Uint8Array(S * S);
+  const srcBig = new Uint8Array(S * S);
+  for (let y = 0; y < S; y++) {
+    const ny = (y + 0.5) / S;
+    for (let x = 0; x < S; x++) {
+      const nx = (x + 0.5) / S;
+      dstBig[y * S + x] = isMaskSolid((nx - 0.5) / 0.55 + 0.5, (ny - 0.5) / 0.55 + 0.5);
+      srcBig[y * S + x] = isMaskSolid(nx, ny);
+    }
+  }
+  const bigFit = estimateSilhouetteAlignment(srcBig, dstBig, S);
+  assert.equal(bigFit.applied, true);
+  assert.ok(bigFit.afterIoU > 0.92, `期望大比例差配准后 IoU > 0.92，实际 ${bigFit.afterIoU}`);
+  assert.ok(bigFit.sx > 0.50 && bigFit.sx < 0.60, `期望缩放接近 0.55，实际 sx=${bigFit.sx}`);
+
+  // 2) 小角度歪斜 (+5°) + 中心位移纠偏（测试非对称头肩轮廓，确保旋转角度可被清晰分辨）
+  const isAsymHead = (nx, ny) => {
+    const ex = (nx - 0.5) / 0.22;
+    const ey = (ny - 0.42) / 0.30;
+    const head = ex * ex + ey * ey <= 1;
+    const neck = Math.abs(nx - 0.5) < 0.11 && ny >= 0.62 && ny <= 0.86;
+    if (!head && !neck) return 0;
+    const lEye = ((nx - 0.41) / 0.045) ** 2 + ((ny - 0.40) / 0.035) ** 2;
+    const rEye = ((nx - 0.59) / 0.045) ** 2 + ((ny - 0.40) / 0.035) ** 2;
+    return (lEye <= 1 || rEye <= 1) ? 0 : 1;
+  };
+  const dstRot = new Uint8Array(S * S);
+  const srcRot = new Uint8Array(S * S);
+  const rad = (5 * Math.PI) / 180;
+  const c = Math.cos(rad), s = Math.sin(rad);
+  for (let y = 0; y < S; y++) {
+    const ny = (y + 0.5) / S;
+    for (let x = 0; x < S; x++) {
+      const nx = (x + 0.5) / S;
+      dstRot[y * S + x] = isAsymHead(nx, ny);
+      // 模拟源图相对目标顺时针歪了 +5° 且向右下偏 (0.025, -0.02)
+      const dx = nx - 0.525, dy = ny - 0.48;
+      const rx = dx * c + dy * s + 0.5;
+      const ry = -dx * s + dy * c + 0.5;
+      srcRot[y * S + x] = isAsymHead(rx, ry);
+    }
+  }
+  const rotFit = estimateSilhouetteAlignment(srcRot, dstRot, S);
+  assert.equal(rotFit.applied, true);
+  assert.ok(rotFit.afterIoU > 0.93, `期望旋转纠偏后 IoU > 0.93，实际 ${rotFit.afterIoU}`);
+  assert.ok(Math.abs(rotFit.rotDeg - (-5)) <= 1.2, `期望逆旋转约 -5°，实际 rotDeg=${rotFit.rotDeg}`);
 });
 
 

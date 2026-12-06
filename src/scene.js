@@ -22,8 +22,17 @@ import {
   DEFAULT_MULTI_FADE,
   DEFAULT_DIAGONAL_MULTI_FADE,
 } from './texture-engine.js';
+import { computeCameraPoseFromDirection } from './camera-pose.js';
 import { colorCanvasToAlignedNormalCanvas, flipNormalGreenPixels, sanitizeTangentNormalPixels, NORMAL_DETAIL_PRESETS } from './normal-detail.js';
 import { buildUvIslandMap, applyUvIslandMask, drawUvBrushMaskStroke } from './uv-islands.js';
+import { computeTightOrthoFrustum } from './geometry-guides.js';
+import {
+  classifyMetaHumanEyePart,
+  createEyeAoRampMaterial,
+  updateEyeAoRampUniforms,
+  createEyeTearlineMaterial,
+  updateEyeTearlineLights,
+} from './eye-ao-ramp.js';
 
 const canvasOf = size => Object.assign(document.createElement('canvas'), { width: size, height: size });
 const imageOf = url => new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = () => reject(new Error('无法读取图片，请使用 PNG、JPEG 或 WebP。')); image.src = url; });
@@ -71,6 +80,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   let records = [], meshes = [], previewMaterials = [], normalStrength = 1, modelName = '演示角色';
   // While a generated image waits for projection, the viewport renders from its snapshot camera.
   let viewLock = null, lockedCamera = null, lockedKey = '';
+  let geoDepthRange = { near: 0.1, far: 10 };
   // Section cut {axis, keep, offset}: the removed half is hidden in the view, in generation snapshots and in the bake.
   let cut = null, activePlane = null;
   const shadeOptions = { on: true, cavity: .55, edge: .35, opacity: 1 };
@@ -89,7 +99,8 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     const r = { width: container.clientWidth, height: container.clientHeight }; if (!r.width || !r.height) return;
     renderer.setSize(r.width, r.height);
     perspective.aspect = r.width / r.height; perspective.updateProjectionMatrix();
-    const height = 1.2 / orthographic.zoom;
+    const baseHalfH = Number.isFinite(orthographic.top) && orthographic.top > 0 ? orthographic.top : 1.2;
+    const height = baseHalfH / (orthographic.zoom || 1);
     orthographic.left = -height * perspective.aspect; orthographic.right = height * perspective.aspect;
     orthographic.top = height; orthographic.bottom = -height; orthographic.zoom = 1; orthographic.updateProjectionMatrix();
   }
@@ -130,6 +141,21 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     redoStack = [];
     reclaimUnusedCanvases([...evicted, ...droppedRedo]);
   }
+  /** 将当前主光、补光与开关状态实时同步至所有泪腺水膜高光材质。 */
+  function syncTearlineLightUniforms(overrideUnlit = null) {
+    const info = {
+      keyPosition: key.position,
+      keyColor: key.color,
+      fillPosition: fill.position,
+      fillColor: fill.color,
+      intensity: lightState.intensity,
+      unlit: overrideUnlit == null ? lightState.unlit : overrideUnlit,
+    };
+    records.forEach(r => {
+      if (r.material?.userData?.isEyeTearline) updateEyeTearlineLights(r.material, info);
+      if (r.original?.userData?.isEyeTearline) updateEyeTearlineLights(r.original, info);
+    });
+  }
   function setRender(mode) {
     renderMode = mode; previewMaterials.forEach(m => m.dispose()); previewMaterials = [];
     meshes.forEach(mesh => {
@@ -137,11 +163,24 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       const materials = rs.map(r => {
         const active = compareOriginal ? r.original : r.material;
         if (mode === 'WIR') { const m = new THREE.MeshBasicMaterial({ color: 0xe99078, wireframe: true }); previewMaterials.push(m); return m; }
+        // 程序化 UV Ramp 眼部 AO 正片叠底材质：在非线框模式下保持原样，避免被纯色材质破坏透明遮蔽效果
+        if (active.userData?.isEyeAoRamp) return active;
+        if (active.userData?.isEyeTearline) {
+          updateEyeTearlineLights(active, {
+            keyPosition: key.position,
+            keyColor: key.color,
+            fillPosition: fill.position,
+            fillColor: fill.color,
+            intensity: lightState.intensity,
+            unlit: mode === 'FLA' || lightState.unlit,
+          });
+          return active;
+        }
         if (mode === 'NOR') { const m = new THREE.MeshNormalMaterial({ normalMap: active.normalMap, normalScale: active.normalScale?.clone() || new THREE.Vector2(1, 1) }); previewMaterials.push(m); return m; }
         if (mode === 'ROU' || mode === 'MET') {
           // 以灰度预览单个 ORM 通道：白色 = 粗糙 / 金属
           const tex = compareOriginal ? (active.roughnessMap || active.metalnessMap) : (r.ormTexture || active.roughnessMap || active.metalnessMap);
-          const ch = mode === 'ROU' ? 1 : 2, flat = mode === 'ROU' ? active.roughness : active.metalness;
+          const ch = mode === 'ROU' ? 1 : 2, flat = mode === 'ROU' ? (active.roughness ?? 1.0) : (active.metalness ?? 0.0);
           const m = new THREE.ShaderMaterial({ uniforms: { map: { value: tex || null }, hasMap: { value: !!tex }, ch: { value: ch }, uFlat: { value: flat }, flipV: { value: !!(tex && tex.flipY === false) } },
             vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
             fragmentShader: 'uniform sampler2D map; uniform bool hasMap; uniform int ch; uniform float uFlat; varying vec2 vUv; void main(){ float v = uFlat; if (hasMap) { vec4 t = texture2D(map, vUv); v = (ch == 1 ? t.g : t.b) * (ch == 1 ? 1.0 : 1.0); } gl_FragColor = vec4(vec3(v), 1.0); }',
@@ -149,6 +188,84 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
           previewMaterials.push(m); return m;
         }
         if (mode === 'FLA') { const m = new THREE.MeshBasicMaterial({ map: active.map, color: active.color, side: active.side, transparent: active.transparent, opacity: active.opacity, alphaTest: active.alphaTest }); previewMaterials.push(m); return m; }
+        if (mode === 'GEO_NORMAL') {
+          const m = new THREE.ShaderMaterial({
+            side: active.side,
+            clipping: true,
+            vertexShader: `
+              #include <clipping_planes_pars_vertex>
+              varying vec3 vNormView;
+              void main() {
+                vNormView = normalize(normalMatrix * normal);
+                vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                #include <clipping_planes_vertex>
+                gl_Position = projectionMatrix * mvPosition;
+              }
+            `,
+            fragmentShader: `
+              #include <clipping_planes_pars_fragment>
+              varying vec3 vNormView;
+              void main() {
+                #include <clipping_planes_fragment>
+                vec3 n = normalize(vNormView);
+                if (!gl_FrontFacing) n = -n;
+                gl_FragColor = vec4(n * 0.5 + 0.5, 1.0);
+              }
+            `,
+          });
+          previewMaterials.push(m);
+          return m;
+        }
+        if (mode === 'GEO_DEPTH') {
+          const m = new THREE.ShaderMaterial({
+            side: active.side,
+            clipping: true,
+            uniforms: {
+              uNear: { value: geoDepthRange.near },
+              uFar: { value: geoDepthRange.far },
+            },
+            vertexShader: `
+              #include <clipping_planes_pars_vertex>
+              varying float vCamDist;
+              void main() {
+                vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                vCamDist = -mvPosition.z;
+                #include <clipping_planes_vertex>
+                gl_Position = projectionMatrix * mvPosition;
+              }
+            `,
+            fragmentShader: `
+              #include <clipping_planes_pars_fragment>
+              uniform float uNear;
+              uniform float uFar;
+              varying float vCamDist;
+              void main() {
+                #include <clipping_planes_fragment>
+                float span = max(uFar - uNear, 1e-4);
+                float d = 1.0 - clamp((vCamDist - uNear) / span, 0.0, 1.0);
+                float outVal = mix(0.18, 1.0, d);
+                gl_FragColor = vec4(vec3(outVal), 1.0);
+              }
+            `,
+          });
+          previewMaterials.push(m);
+          return m;
+        }
+        if (mode === 'GUIDE' || mode === 'GUIDE_CLAY') {
+          const isClay = mode === 'GUIDE_CLAY';
+          const m = new THREE.MeshLambertMaterial({
+            map: isClay ? null : active.map,
+            normalMap: active.normalMap || null,
+            normalScale: active.normalScale ? active.normalScale.clone() : new THREE.Vector2(1, 1),
+            color: isClay ? 0xd8ccc6 : active.color,
+            side: active.side,
+            transparent: active.transparent,
+            opacity: active.opacity,
+            alphaTest: active.alphaTest,
+          });
+          previewMaterials.push(m);
+          return m;
+        }
         return active;
       });
       mesh.material = mesh.userData.workbenchMulti ? materials : materials[0];
@@ -270,9 +387,11 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       cam.aspect = aspect;
       if (aspect < 1) cam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(source.fov) / 2) / aspect));
     } else {
+      const cx = (source.left + source.right) / 2;
+      const cy = (source.top + source.bottom) / 2;
       const half = (source.top - source.bottom) / 2;
       const w = aspect >= 1 ? half * aspect : half, h = aspect >= 1 ? half : half / aspect;
-      Object.assign(cam, { left: -w, right: w, top: h, bottom: -h });
+      Object.assign(cam, { left: cx - w, right: cx + w, top: cy + h, bottom: cy - h });
     }
     cam.updateProjectionMatrix(); cam.updateMatrixWorld();
     lockedCamera = cam; lockedKey = key; return cam;
@@ -292,7 +411,8 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
   function fitView() {
     assertUnlocked();
     controls.target.set(0, .95, 0); camera.position.set(0, 1.05, 3.7); camera.lookAt(controls.target);
-    if (camera.isOrthographicCamera) { camera.zoom = 1; resize(); }
+    orthographic.top = 1.2; orthographic.bottom = -1.2; orthographic.zoom = 1;
+    resize();
     controls.update();
   }
   function disposeModel() {
@@ -341,7 +461,30 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       meshes.push(mesh); mesh.userData.workbenchMulti = Array.isArray(mesh.material);
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       mats.forEach((original, index) => {
-        const material = original.isMeshStandardMaterial ? original.clone() : new THREE.MeshStandardMaterial({ color: original.color || 0xc5c2bc, map: original.map, roughness: .65, side: original.side });
+        const eyePart = classifyMetaHumanEyePart(mesh.name, original?.name);
+        let material;
+        if (eyePart === 'ao_shell') {
+          material = createEyeAoRampMaterial(THREE);
+          mesh.renderOrder = 10;
+        } else if (eyePart === 'tearline') {
+          material = createEyeTearlineMaterial(THREE);
+          updateEyeTearlineLights(material, {
+            keyPosition: key.position,
+            keyColor: key.color,
+            fillPosition: fill.position,
+            fillColor: fill.color,
+            intensity: lightState.intensity,
+            unlit: lightState.unlit,
+          });
+          mesh.renderOrder = 11;
+        } else {
+          material = original.isMeshStandardMaterial ? original.clone() : new THREE.MeshStandardMaterial({ color: original.color || 0xc5c2bc, map: original.map, roughness: .65, side: original.side });
+          if (eyePart === 'eyelashes') {
+            material.transparent = true;
+            material.depthWrite = false;
+            mesh.renderOrder = 12;
+          }
+        }
         records.push({ key: `${mesh.uuid}:${index}`, mesh, index, original: material.clone(), material, uv: !!mesh.geometry.attributes.uv, colorCanvas: null, normalCanvas: null, ormCanvas: null, ormTexture: null, aoCanvas: null, ormBase: null, zoneLabels: null });
       });
       added++;
@@ -816,14 +959,63 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       return layerId;
     } catch (error) { throw explainGPUError(error, size); } finally { busy = false; releaseControls(); setRender(previousMode); }
   }
+  /** 将外部图像按当前工作台 UV 约定（OpenGL / glTF）绘制为独立画布，供 UV 应用与 MetaHuman 修图共用。 */
+  function drawImageToUvCanvas(image, size, { invertGreen = false } = {}) {
+    checkBakeSize(renderer, size);
+    ensureMemory(size, 'bake');
+    const canvas = canvasOf(size);
+    const ctx = canvas.getContext('2d');
+    if (uvDown) { ctx.translate(0, size); ctx.scale(1, -1); }
+    ctx.drawImage(image, 0, 0, size, size);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (invertGreen) {
+      const data = ctx.getImageData(0, 0, size, size);
+      for (let i = 1; i < data.data.length; i += 4) data.data[i] = 255 - data.data[i];
+      ctx.putImageData(data, 0, 0);
+    }
+    return canvas;
+  }
   async function applyUV({ channel = selectedChannel, size = 4096, flipY = false } = {}) {
     if (!pending) throw new Error('请先上传一张与模型 UV 对应的图片。');
-    checkBakeSize(renderer, size); ensureMemory(size, 'bake');
-    const canvas = canvasOf(size); const ctx = canvas.getContext('2d'); if (uvDown) { ctx.translate(0, size); ctx.scale(1, -1); } ctx.drawImage(pending.image, 0, 0, size, size); ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (channel === 'normal' && flipY) { const data = ctx.getImageData(0, 0, size, size); for (let i = 1; i < data.data.length; i += 4) data.data[i] = 255 - data.data[i]; ctx.putImageData(data, 0, 0); }
+    const canvas = drawImageToUvCanvas(pending.image, size, { invertGreen: channel === 'normal' && flipY });
     const entries = records.filter(r => r.uv).map(r => ({ key: r.key, canvas }));
     if (!entries.length) throw new Error('模型没有 UV，请先展开 UV。');
     addLayer(entries, channel, `${channel === 'normal' ? '法线 UV' : '颜色 UV'} · ${pending.name}`, false, { sourceImage: pending.image, sourceUrl: pending.url }); notify('已按现有 UV 替换贴图。');
+  }
+  /** 将 MetaHuman 修复后的颜色与 OpenGL 法线贴图作为可撤销图层同步写入主模型工作台，方便 B 键对照原图。 */
+  async function applyMetaHumanRepairMaps({ baseColorUrl = null, normalGlUrl = null, label = 'MetaHuman 贴图修复' } = {}) {
+    if (!baseColorUrl && !normalGlUrl) throw new Error('缺少可应用的修复贴图。');
+    const mainId = assemblyParts.find(p => p.isMain)?.id || null;
+    const matched = mainId ? records.filter(r => r.uv && r.mesh?.userData?.assemblyId === mainId) : [];
+    const targetRecords = matched.length ? matched : records.filter(r => r.uv);
+    if (!targetRecords.length) throw new Error('当前模型没有 UV，无法写入贴图图层。');
+    const maxSize = gpuLimits(renderer).maxTextureSize || 4096;
+    const [colorImg, normalImg] = await Promise.all([
+      baseColorUrl ? imageOf(baseColorUrl) : Promise.resolve(null),
+      normalGlUrl ? imageOf(normalGlUrl) : Promise.resolve(null),
+    ]);
+    let hasHistoryPushed = false;
+    const appliedIds = [];
+    const pushRepairLayer = (img, url, channel, suffix) => {
+      if (!img) return;
+      const size = Math.min(maxSize, Math.max(img.naturalWidth || 2048, img.naturalHeight || 2048));
+      const canvas = drawImageToUvCanvas(img, size, { invertGreen: false });
+      const entries = targetRecords.map(r => ({ key: r.key, canvas }));
+      const layerName = `${label} · ${suffix}`;
+      const existing = layers.findLast(l => l.channel === channel && l.name === layerName && l.visible);
+      const id = addLayer(entries, channel, layerName, false, {
+        sourceImage: img,
+        sourceUrl: url,
+        replaceId: existing?.id || null,
+        recordHistory: !hasHistoryPushed,
+      });
+      hasHistoryPushed = true;
+      appliedIds.push(id);
+    };
+    pushRepairLayer(colorImg, baseColorUrl, 'color', '颜色');
+    pushRepairLayer(normalImg, normalGlUrl, 'normal', '法线');
+    notify('已将修复后贴图写入工作台图层，可按 B 键对比原图或 Cmd+Z 撤销。');
+    return { layerIds: appliedIds };
   }
   function resolveColorNormalParams(params, strengthFallback) {
     const basePreset = NORMAL_DETAIL_PRESETS[params?.preset] || NORMAL_DETAIL_PRESETS.sculpt;
@@ -1037,28 +1229,164 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     assertUnlocked();
     const next = mode === 'Orthographic' ? orthographic : perspective;
     if (next === camera) return;
-    next.position.copy(camera.position); next.quaternion.copy(camera.quaternion); camera = next;
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(perspective.fov * 0.5));
+    if (next === orthographic) {
+      const dist = Math.max(0.1, perspective.position.distanceTo(controls.target));
+      const halfH = Math.max(0.12, dist * tanHalfFov);
+      orthographic.top = halfH;
+      orthographic.bottom = -halfH;
+      orthographic.zoom = 1;
+      next.position.copy(perspective.position);
+      next.quaternion.copy(perspective.quaternion);
+    } else {
+      const halfH = Math.max(0.12, (orthographic.top || 1.2) / (orthographic.zoom || 1));
+      const dist = halfH / Math.max(1e-4, tanHalfFov);
+      const dir = new THREE.Vector3().subVectors(orthographic.position, controls.target);
+      if (dir.lengthSq() < 1e-8) dir.set(0, 0, 1).applyQuaternion(orthographic.quaternion);
+      dir.normalize();
+      perspective.position.copy(controls.target).addScaledVector(dir, dist);
+      perspective.quaternion.copy(orthographic.quaternion);
+    }
+    camera = next;
     controls.object = camera; resize(); controls.update();
   }
+  /** 由任意拍摄相机解算当前视角相对模型正面 (+Z) 的偏航/俯仰姿态。 */
+  function computeCameraPose(targetCamera) {
+    if (!targetCamera?.quaternion) return computeCameraPoseFromDirection([0, 0, 1], { isOrthographic: false });
+    const viewDir = new THREE.Vector3(0, 0, 1).applyQuaternion(targetCamera.quaternion).normalize();
+    return computeCameraPoseFromDirection(viewDir, { isOrthographic: !!targetCamera.isOrthographicCamera });
+  }
+  /** 采集可见网格在目标相机空间下的抽样点云（支持剖面过滤），用于计算紧裁切视锥与线性深度范围。 */
+  function sampleVisibleCamSpacePoints(cam) {
+    const visibleMeshes = meshes.filter(m => m.visible && m.geometry?.attributes?.position);
+    if (!visibleMeshes.length) return [];
+    cam.updateMatrixWorld(true);
+    let totalVerts = 0;
+    for (const m of visibleMeshes) totalVerts += m.geometry.attributes.position.count;
+    const step = Math.max(1, Math.floor(totalVerts / 10000));
+    const points = [];
+    const worldPt = new THREE.Vector3();
+    const camPt = new THREE.Vector3();
+    const clipPlane = activePlane;
+    for (const m of visibleMeshes) {
+      m.updateWorldMatrix(true, false);
+      const pos = m.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i += step) {
+        worldPt.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+        if (clipPlane && clipPlane.distanceToPoint(worldPt) < -1e-4) continue;
+        camPt.copy(worldPt).applyMatrix4(cam.matrixWorldInverse);
+        points.push([camPt.x, camPt.y, camPt.z]);
+      }
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+      const box = m.geometry.boundingBox;
+      if (box && !clipPlane) {
+        for (let b = 0; b < 8; b++) {
+          worldPt.set(b & 1 ? box.max.x : box.min.x, b & 2 ? box.max.y : box.min.y, b & 4 ? box.max.z : box.min.z).applyMatrix4(m.matrixWorld);
+          camPt.copy(worldPt).applyMatrix4(cam.matrixWorldInverse);
+          points.push([camPt.x, camPt.y, camPt.z]);
+        }
+      }
+    }
+    return points;
+  }
+  function computeGeoDepthRange(cam) {
+    const pts = sampleVisibleCamSpacePoints(cam);
+    if (!pts.length) return { near: 0.1, far: 10 };
+    const f = computeTightOrthoFrustum(pts, { padding: 1.06 });
+    return { near: f.depthNear, far: f.depthFar };
+  }
+  /** 保持当前相机观察方向，构建偏心紧裁切 1:1 正交相机与精确深度范围，彻底消除透视畸变与废边距。 */
+  function buildTightOrthoCamera(baseCamera) {
+    const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 100);
+    orthoCam.position.copy(baseCamera.position);
+    orthoCam.quaternion.copy(baseCamera.quaternion);
+    orthoCam.up.copy(baseCamera.up);
+    orthoCam.zoom = 1;
+    orthoCam.updateMatrixWorld(true);
+    const pts = sampleVisibleCamSpacePoints(orthoCam);
+    if (!pts.length) {
+      const { radius } = modelBounds();
+      const half = Math.max(0.1, radius * 1.06);
+      Object.assign(orthoCam, { left: -half, right: half, top: half, bottom: -half, near: 0.01, far: Math.max(100, radius * 8) });
+      orthoCam.updateProjectionMatrix();
+      return { camera: orthoCam, depthRange: { near: 0.1, far: Math.max(1, radius * 4) } };
+    }
+    const f = computeTightOrthoFrustum(pts, { padding: 1.06 });
+    Object.assign(orthoCam, { left: f.left, right: f.right, top: f.top, bottom: f.bottom, near: f.near, far: f.far });
+    orthoCam.updateProjectionMatrix();
+    orthoCam.updateMatrixWorld(true);
+    return { camera: orthoCam, depthRange: { near: f.depthNear, far: f.depthFar } };
+  }
   // Renders a 1536² square view with grid/shadow hidden; generation images and projectors share this frame.
-  function renderSnapshot(targetCamera) {
+  function renderSnapshot(targetCamera, { guideShading = false, stripTexture = false, includeGeoGuides = false, tightOrtho = false, depthRange = null } = {}) {
     const savedSize=renderer.getSize(new THREE.Vector2()), ratio=renderer.getPixelRatio(), mode=renderMode;
     const visibleGrid=grid.visible,visibleShadow=shadow.visible;grid.visible=false;shadow.visible=false;
     const background=scene.background;scene.background=new THREE.Color(0x777777);
-    // Disable tonemapping and IBL, render in flat/unlit mode: the AI must see and paint only albedo,
-    // not PBR lighting. Otherwise the returned image has baked-in specular and shadows that get
-    // lit a second time when projected back, causing whitening and ghosting.
+    // Disable tonemapping and IBL. Color snapshots can optionally enable ultra-soft neutral clay shading
+    // ('GUIDE' / 'GUIDE_CLAY') so smooth facial/organic volumes keep unmistakable 3D orientation without specular/dark shadows.
     const savedTone=renderer.toneMapping, savedEnv=scene.environment, savedEnvInt=scene.environmentIntensity, savedCompare=compareOriginal, savedWire=wireOverlayGroup.visible;
+    const savedHemi=hemi.visible, savedKey=key.visible, savedFill=fill.visible;
     renderer.toneMapping=THREE.NoToneMapping; scene.environment=null; scene.environmentIntensity=0; compareOriginal=false; wireOverlayGroup.visible=false;
+    let guideAmbient=null, guideKey=null, guideFill=null;
+    const useClay = Boolean(guideShading && stripTexture);
     try {
-      setRender('FLA');
-      renderer.setPixelRatio(1);renderer.setSize(1536,1536,false);renderer.render(scene,targetCamera);
+      renderer.setPixelRatio(1);renderer.setSize(1536,1536,false);
+      if (guideShading) {
+        const hasAnyColorMap = !useClay && meshes.some(m => m.visible && records.some(r => r.mesh === m && Boolean(r.material?.map)));
+        // 采用柔和侧上方雕塑主光 + 轻柔对侧补光，在无镜面高光与无死黑的前提下清晰显现眼窝、鼻底、唇缝、耳廓结构
+        const ambIntensity = (hasAnyColorMap ? 0.56 : 0.42) * Math.PI;
+        const keyIntensity = (hasAnyColorMap ? 0.46 : 0.62) * Math.PI;
+        const fillIntensity = (hasAnyColorMap ? 0.10 : 0.14) * Math.PI;
+        const { center } = modelBounds();
+        const viewDir = new THREE.Vector3(0, 0, 1).applyQuaternion(targetCamera.quaternion).normalize();
+        const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(targetCamera.quaternion).normalize();
+        const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(targetCamera.quaternion).normalize();
+        const keyDir = viewDir.clone().multiplyScalar(0.72).addScaledVector(camUp, 0.56).addScaledVector(camRight, 0.36).normalize();
+        const fillDir = viewDir.clone().multiplyScalar(0.55).addScaledVector(camRight, -0.75).addScaledVector(camUp, 0.20).normalize();
+        hemi.visible=false; key.visible=false; fill.visible=false;
+        guideAmbient = new THREE.AmbientLight(0xffffff, ambIntensity);
+        guideKey = new THREE.DirectionalLight(0xffffff, keyIntensity);
+        guideKey.position.copy(center).addScaledVector(keyDir, 5);
+        guideKey.target.position.copy(center);
+        guideFill = new THREE.DirectionalLight(0xffffff, fillIntensity);
+        guideFill.position.copy(center).addScaledVector(fillDir, 5);
+        guideFill.target.position.copy(center);
+        scene.add(guideAmbient, guideKey, guideKey.target, guideFill, guideFill.target);
+        guideKey.target.updateMatrixWorld();
+        guideFill.target.updateMatrixWorld();
+        setRender(useClay ? 'GUIDE_CLAY' : 'GUIDE');
+      } else {
+        setRender('FLA');
+      }
+      renderer.render(scene,targetCamera);
       const image=renderer.domElement.toDataURL('image/png');
-      // Same frame on a transparent background: alpha marks the mesh silhouette for background removal.
+      // Same frame on a transparent background: keep GUIDE shading (when enabled) so Web Relay transparent viewport
+      // PNGs also retain subtle 3D facial contours while preserving exact silhouette alpha for matting/alignment.
       scene.background=null;const clearAlpha=renderer.getClearAlpha();renderer.setClearAlpha(0);renderer.render(scene,targetCamera);
-      const mask=renderer.domElement.toDataURL('image/png');renderer.setClearAlpha(clearAlpha);
-      return {image,mask,camera:targetCamera,aspect:1,modelId:model.uuid,size:1536,clip:activePlane?.clone()??null,hidden:meshes.filter(m=>!m.visible).map(m=>m.uuid)};
+      const mask=renderer.domElement.toDataURL('image/png');
+      let depthMap=null, normalMap=null;
+      if (includeGeoGuides) {
+        geoDepthRange = depthRange || computeGeoDepthRange(targetCamera);
+        renderer.setClearAlpha(1);
+        scene.background = new THREE.Color(0x000000);
+        setRender('GEO_DEPTH');
+        renderer.render(scene, targetCamera);
+        depthMap = renderer.domElement.toDataURL('image/png');
+        scene.background = new THREE.Color(0x8080ff);
+        setRender('GEO_NORMAL');
+        renderer.render(scene, targetCamera);
+        normalMap = renderer.domElement.toDataURL('image/png');
+      }
+      renderer.setClearAlpha(clearAlpha);
+      return {image,mask,depthMap,normalMap,tightOrtho:Boolean(tightOrtho),camera:targetCamera,aspect:1,modelId:model.uuid,size:1536,clip:activePlane?.clone()??null,hidden:meshes.filter(m=>!m.visible).map(m=>m.uuid),cameraPose:computeCameraPose(targetCamera),guideShading:Boolean(guideShading),stripTexture:useClay};
     } finally {
+      if (guideAmbient) {
+        scene.remove(guideAmbient, guideKey, guideKey.target, guideFill, guideFill.target);
+        guideAmbient.dispose();
+        guideKey?.dispose();
+        guideFill?.dispose();
+      }
+      hemi.visible=savedHemi; key.visible=savedKey; fill.visible=savedFill;
       compareOriginal=savedCompare;
       wireOverlayGroup.visible=savedWire;
       renderer.toneMapping=savedTone; scene.environment=savedEnv; scene.environmentIntensity=savedEnvInt;
@@ -1067,15 +1395,25 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       renderer.render(scene,viewLock?framedCamera(viewLock.camera):camera);
     }
   }
-  function captureForGeneration() {
+  function captureForGeneration(options = {}) {
     if (!model) throw new Error('请先导入模型。');
     // Stop inertia first: the snapshot and the locked preview must be the pose the user released on.
     freezeControls(); controls.update();
-    const targetCamera=camera.clone();
-    if(targetCamera.isPerspectiveCamera)targetCamera.aspect=1;
-    else { const height=(targetCamera.top-targetCamera.bottom)/2;targetCamera.left=-height;targetCamera.right=height; }
-    targetCamera.updateProjectionMatrix();targetCamera.updateMatrixWorld();
-    try { return renderSnapshot(targetCamera); } finally { releaseControls(); }
+    let targetCamera;
+    let depthRange = null;
+    if (options.tightOrtho) {
+      const built = buildTightOrthoCamera(camera);
+      targetCamera = built.camera;
+      depthRange = built.depthRange;
+    } else {
+      targetCamera = camera.clone();
+      if (targetCamera.isPerspectiveCamera) targetCamera.aspect = 1;
+      else { const height = (targetCamera.top - targetCamera.bottom) / 2; targetCamera.left = -height; targetCamera.right = height; }
+      targetCamera.updateProjectionMatrix();
+      targetCamera.updateMatrixWorld();
+      if (options.includeGeoGuides) depthRange = computeGeoDepthRange(targetCamera);
+    }
+    try { return renderSnapshot(targetCamera, { ...options, depthRange }); } finally { releaseControls(); }
   }
   // 六个正轴视角 + 四个水平斜 45° 补投视角（防陡坡掠射角拉丝），默认仍以六正轴保证兼容与省额。
   const DEFAULT_SIX_FACES = ['front', 'back', 'left', 'right', 'top', 'bottom'];
@@ -1110,9 +1448,9 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     half *= 1.06; Object.assign(cam, { left: -half, right: half, top: half, bottom: -half }); cam.updateProjectionMatrix();
     return cam;
   }
-  function captureFaces(faces = DEFAULT_SIX_FACES) {
+  function captureFaces(faces = DEFAULT_SIX_FACES, options = {}) {
     if (!model) throw new Error('请先导入模型。');
-    return faces.map(face => ({ face, ...renderSnapshot(faceCamera(face)) }));
+    return faces.map(face => ({ face, ...renderSnapshot(faceCamera(face), options) }));
   }
   // Moves the live camera to look from one of the six axes, for inspecting that side.
   function viewFrom(face) {
@@ -2123,6 +2461,10 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
       zoom: cam.zoom ?? 1,
       size: snapshot.size || 1536,
       edgeFeather: snapshot.edgeFeather || 0,
+      cameraPose: snapshot.cameraPose || computeCameraPose(cam),
+      guideShading: Boolean(snapshot.guideShading),
+      stripTexture: Boolean(snapshot.stripTexture),
+      tightOrtho: Boolean(snapshot.tightOrtho),
       clip: snapshot.clip ? { normal: snapshot.clip.normal.toArray(), constant: snapshot.clip.constant } : null,
       hiddenIdx: (snapshot.hidden || []).map(uuid => meshes.findIndex(m => m.uuid === uuid)).filter(i => i >= 0),
     };
@@ -2141,7 +2483,7 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     cam.updateMatrixWorld(true);
     const clip = raw.clip ? new THREE.Plane(new THREE.Vector3(...raw.clip.normal), raw.clip.constant) : null;
     const hidden = (raw.hiddenIdx || []).map(idx => meshes[idx]?.uuid).filter(Boolean);
-    return { camera: cam, aspect: raw.aspect ?? 1, modelId: model.uuid, size: raw.size || 1536, edgeFeather: raw.edgeFeather || 0, clip, hidden };
+    return { camera: cam, aspect: raw.aspect ?? 1, modelId: model.uuid, size: raw.size || 1536, edgeFeather: raw.edgeFeather || 0, cameraPose: raw.cameraPose || computeCameraPose(cam), guideShading: Boolean(raw.guideShading), stripTexture: Boolean(raw.stripTexture), tightOrtho: Boolean(raw.tightOrtho), clip, hidden };
   }
 
   async function blobToCanvas(blob, width, height) {
@@ -2421,7 +2763,19 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
     if (viewLock) { renderer.render(scene, framedCamera(viewLock.camera)); return; }
     controls.update(); renderer.render(scene, camera);
   });
-  return { ready, loadFile, appendFile, clearModel, getAssemblyParts, setAssemblyTransform, snapAssemblyToTop, snapAssemblyToSocket, mirrorAssemblyPart, removeAssemblyPart, setTexture, project, applyUV, generateNormal, setRender, setProjection, capture, captureForGeneration, getLayers, getLayerPreview, setLayer, deleteLayer, undo, redo, exportTexture, exportGLB, fitView, focusVisible,
+  /** 读取主模型原始文件 Blob 与当前在工作台中校准的绕 Y 轴偏航角（度），供 MetaHuman 拓扑转换复用。 */
+  function getMainModelSource() {
+    const main = assemblyParts.find(p => p.isMain);
+    if (!main) return null;
+    const yawDeg = main.root ? Math.round(THREE.MathUtils.radToDeg(main.root.rotation.y) * 100) / 100 : 0;
+    return {
+      fileName: main.fileName || `${main.name || 'model'}.glb`,
+      sourceBlob: main.sourceBlob || null,
+      yawDeg,
+    };
+  }
+
+  return { ready, loadFile, appendFile, clearModel, getAssemblyParts, getMainModelSource, setAssemblyTransform, snapAssemblyToTop, snapAssemblyToSocket, mirrorAssemblyPart, removeAssemblyPart, setTexture, project, applyUV, applyMetaHumanRepairMaps, generateNormal, setRender, setProjection, getProjection: () => (camera === orthographic ? 'Orthographic' : 'Perspective'), capture, captureForGeneration, getLayers, getLayerPreview, setLayer, deleteLayer, undo, redo, exportTexture, exportGLB, fitView, focusVisible,
     getSessionData, restoreSession, serializeSnapshot, deserializeSnapshot,
     getModelShape: () => { if (!model) return null; const b = new THREE.Box3().setFromObject(group), sz = b.getSize(new THREE.Vector3());
       const tall = sz.y > Math.min(sz.x, sz.z) * 1.4 && sz.y >= Math.max(sz.x, sz.z) * 1.05;
@@ -2443,12 +2797,21 @@ export function createScene(container, notify = () => {}, onChange = () => {}) {
         key.position.set(Math.sin(a) * 5, 1 + h * 5, Math.cos(a) * 5); }
       if (intensity != null) { lightState.intensity = intensity; key.intensity = 2.2 * intensity; fill.intensity = .8 * intensity; hemi.intensity = .6 * intensity; scene.environmentIntensity = .9 * intensity; }
       if (unlit != null) { lightState.unlit = unlit; renderer.toneMapping = unlit ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping; setRender(unlit ? 'FLA' : (renderMode === 'FLA' ? 'MAT' : renderMode)); }
+      syncTearlineLightUniforms();
       return { ...lightState };
     },
-    setEnv: type => { key.color.set(type === 'warm' ? 0xffba7a : type === 'cool' ? 0xb6d8ff : 0xffeee2); fill.color.set(type === 'warm' ? 0xaa8899 : 0x9dbdff); },
+    setEnv: type => { key.color.set(type === 'warm' ? 0xffba7a : type === 'cool' ? 0xb6d8ff : 0xffeee2); fill.color.set(type === 'warm' ? 0xaa8899 : 0x9dbdff); syncTearlineLightUniforms(); },
     setEmissiveStrength: value => { emissiveStrength = value; records.forEach(r => { if (r.material.emissiveMap === r.emissiveTexture && r.emissiveTexture) r.material.emissiveIntensity = value; }); },
     hasEmissive: () => layers.some(l => l.channel === 'emissive' && l.visible),
     setNormalStrength: value => { normalStrength = value; records.forEach(r => r.material.normalScale?.set(value, r.mesh.userData.flipNormalScaleY ? -value : value)); setRender(renderMode); },
+    setEyeAoRampParams: (patch = {}) => {
+      let updated = 0;
+      records.forEach(r => {
+        if (r.material?.userData?.isEyeAoRamp) { updateEyeAoRampUniforms(r.material, patch); updated++; }
+        if (r.original?.userData?.isEyeAoRamp) updateEyeAoRampUniforms(r.original, patch);
+      });
+      return updated;
+    },
     getModelInfo: () => {
       const triOf = m => Math.round((m.geometry.index?.count ?? m.geometry.attributes.position?.count ?? 0) / 3);
       const vertOf = m => m.geometry.attributes.position?.count || 0;

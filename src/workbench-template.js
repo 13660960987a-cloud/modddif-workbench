@@ -37,38 +37,85 @@ export function buildWorkbenchHTML() {
     <aside class="left-panel">
       <section class="panel-section generate-section">
         <div class="section-head"><span class="section-title">生成贴图</span><span class="api-hint-inline" id="apiStatus" title="未配置密钥 · 可点右上角「接口设置」，或直接使用免 API 接力">未配置密钥</span></div>
-        <button class="generate-btn" id="generateBtn"><span class="spark">✦</span><span id="generateLabel">生成当前视角贴图</span></button>
-        <button class="secondary-button" id="cancelGenerate" hidden>取消生成</button>
-        <div class="gen-action-pair">
-          <button type="button" class="secondary-button relay-trigger-btn" id="webRelayBtn" title="无需 API 密钥：锁定视角，一键复制无光基准图、主参考与提示词，去 ChatGPT / Gemini 网页端生图后粘贴回来自动抠底投射">${I('copy', 13)}<span id="webRelayLabel">免 API 接力</span></button>
-          <button class="generate-btn secondary-generate" id="sixBtn" title="调用 API 并发生成 6 个视角并自动合并投射"><span class="spark">✦</span><span id="sixLabel">一键生成 6 面</span></button>
+        <div class="segmented gen-engine-seg" id="genEngineSeg" role="group" aria-label="生图引擎切换">
+          <button type="button" class="active" data-gen-engine="cloud">云端 API</button>
+          <button type="button" data-gen-engine="comfy" title="连接本机 ComfyUI，用 Depth + Normal 几何控制网像素级锁死五官与轮廓">本地 ComfyUI（几何硬控）</button>
         </div>
-        <button class="secondary-button" id="sixCancel" hidden>取消六面生成</button>
-        <div class="face-grid" id="faceGrid"></div>
-        <button class="secondary-button" id="sixMerge" hidden>按勾选重新合并投射</button>
-        <div class="single-opts-row">
-          <label class="checkbox-row closeup-row" title="先把要加细节的地方放大到占满画面，仅重绘可见区域并自动边缘渐隐融合"><input type="checkbox" id="closeupToggle">局部放大</label>
-          <div class="segmented compact-seg"><button data-generation="edits" class="active">参考图</button><button data-generation="generations">纯文字</button></div>
-        </div>
-        <p class="muted-note closeup-note" id="closeupNote" hidden>画面里只截这一块去生成，投射时边缘自动渐隐，和周围已贴好的部分融合。</p>
-        <p id="generationHint" class="muted-note" hidden></p>
-        <div class="model-row-inline">
-          <label class="field-label" for="modelSelect">模型</label>
-          <div class="model-choice">
-            <select id="modelSelect"><option value="gpt-image-2">GPT Image 2 · 推荐</option><option value="__custom">手动输入模型名称…</option></select>
-            <button id="refreshModels" title="刷新接口模型列表">↻</button>
+        <div id="cloudGenWrap">
+          <button class="generate-btn" id="generateBtn"><span class="spark">✦</span><span id="generateLabel">生成当前视角贴图</span></button>
+          <button class="secondary-button" id="cancelGenerate" hidden>取消生成</button>
+          <div class="gen-action-pair">
+            <button type="button" class="secondary-button relay-trigger-btn" id="webRelayBtn" title="无需 API 密钥：锁定视角，一键复制无光基准图、主参考与提示词，去 ChatGPT / Gemini 网页端生图后粘贴回来自动抠底投射">${I('copy', 13)}<span id="webRelayLabel">免 API 接力</span></button>
+            <button class="generate-btn secondary-generate" id="sixBtn" title="调用 API 并发生成 6 个视角并自动合并投射"><span class="spark">✦</span><span id="sixLabel">一键生成 6 面</span></button>
           </div>
-        </div>
-        <input class="compact-input" id="customModel" placeholder="输入服务商提供的完整模型名称" hidden>
-        <p class="muted-note compact-note" id="modelFacts" title="请求尺寸只是发给接口的参数，实际尺寸以返回图片为准。">请求尺寸只是参数，实际尺寸以返回为准</p>
-        <details class="gen-settings"><summary>选择多面视角（含斜 45° 防拉丝）</summary>
-          <div class="face-quick-presets" id="facePresets">
-            <button type="button" class="secondary-button compact-mini-btn" data-face-preset="six">6 正面</button>
-            <button type="button" class="secondary-button compact-mini-btn" data-face-preset="frontDiag">+ 前斜 45°</button>
-            <button type="button" class="secondary-button compact-mini-btn" data-face-preset="around8">8 面环绕</button>
+          <button class="secondary-button" id="sixCancel" hidden>取消六面生成</button>
+          <div class="face-grid" id="faceGrid"></div>
+          <button class="secondary-button" id="sixMerge" hidden>按勾选重新合并投射</button>
+          <div class="single-opts-row">
+            <label class="checkbox-row closeup-row" title="先把要加细节的地方放大到占满画面，仅重绘可见区域并自动边缘渐隐融合"><input type="checkbox" id="closeupToggle">局部放大</label>
+            <div class="segmented compact-seg"><button data-generation="edits" class="active">参考图</button><button data-generation="generations">纯文字</button></div>
           </div>
-          <div class="face-picks" id="facePicks"></div>
-        </details>
+          <div class="geo-lock-opts" aria-label="源头几何对齐锁">
+            <label class="checkbox-row" title="自动以正交紧裁切让模型占满 1:1 画幅，消除透视畸变与废边距"><input type="checkbox" id="tightOrthoToggle" checked>正交紧裁切对齐</label>
+            <label class="checkbox-row" title="向图生图接口附带精确轮廓遮罩并在 GPT Image 启用高保真输入锁"><input type="checkbox" id="strictEditLockToggle" checked>轮廓遮罩 + 高保真锁</label>
+          </div>
+          <p class="muted-note closeup-note" id="closeupNote" hidden>画面里只截这一块去生成，投射时边缘自动渐隐，和周围已贴好的部分融合。</p>
+          <p id="generationHint" class="muted-note" hidden></p>
+          <div class="model-row-inline">
+            <label class="field-label" for="modelSelect">模型</label>
+            <div class="model-choice">
+              <select id="modelSelect"><option value="gpt-image-2">GPT Image 2 · 推荐</option><option value="__custom">手动输入模型名称…</option></select>
+              <button id="refreshModels" title="刷新接口模型列表">↻</button>
+            </div>
+          </div>
+          <input class="compact-input" id="customModel" placeholder="输入服务商提供的完整模型名称" hidden>
+          <p class="muted-note compact-note" id="modelFacts" title="请求尺寸只是发给接口的参数，实际尺寸以返回图片为准。">请求尺寸只是参数，实际尺寸以返回为准</p>
+          <details class="gen-settings"><summary>选择多面视角（含斜 45° 防拉丝）</summary>
+            <div class="face-quick-presets" id="facePresets">
+              <button type="button" class="secondary-button compact-mini-btn" data-face-preset="six">6 正面</button>
+              <button type="button" class="secondary-button compact-mini-btn" data-face-preset="frontDiag">+ 前斜 45°</button>
+              <button type="button" class="secondary-button compact-mini-btn" data-face-preset="around8">8 面环绕</button>
+            </div>
+            <div class="face-picks" id="facePicks"></div>
+          </details>
+        </div>
+        <div class="comfy-panel" id="comfyPanel" hidden>
+          <div class="comfy-url-row">
+            <input id="comfyUrlInput" class="compact-input" value="http://127.0.0.1:8188" aria-label="ComfyUI 服务地址" placeholder="http://127.0.0.1:8188">
+            <button type="button" class="secondary-button compact-mini-btn" id="comfyProbeBtn" title="检测本机 ComfyUI 服务并拉取模型列表">检测连接</button>
+          </div>
+          <div class="comfy-status-bar" id="comfyStatusBar">尚未检测本机 ComfyUI</div>
+          <label class="comfy-field"><span>工作流预设</span>
+            <select id="comfyPresetSelect" class="compact-input">
+              <option value="sdxl-dual-cn">SDXL 双控（Depth + Normal）</option>
+              <option value="flux-depth">Flux.1 Depth（高精度深度锁定）</option>
+              <option value="custom-template">自定义工作流 JSON</option>
+            </select>
+          </label>
+          <label class="comfy-field" id="comfyCheckpointField"><span>底模 / UNET</span>
+            <select id="comfyCheckpoint" class="compact-input"><option value="">请先检测本地 ComfyUI…</option></select>
+          </label>
+          <label class="comfy-field" id="comfyDepthField"><span>深度 ControlNet</span>
+            <select id="comfyDepthCn" class="compact-input"><option value="">请先检测本地 ComfyUI…</option></select>
+          </label>
+          <label class="comfy-field" id="comfyNormalField"><span>法线 ControlNet</span>
+            <select id="comfyNormalCn" class="compact-input"><option value="">请先检测本地 ComfyUI…</option></select>
+          </label>
+          <div class="comfy-custom-field" id="comfyCustomField" hidden>
+            <input id="comfyTemplateInput" type="file" accept=".json,application/json" hidden>
+            <button type="button" class="secondary-button" id="comfyImportTemplateBtn">导入自定义工作流 JSON</button>
+            <div class="muted-note" id="comfyTemplateInfo">支持 {{BASE_IMAGE}}、{{DEPTH_IMAGE}}、{{NORMAL_IMAGE}}、{{MASK_IMAGE}}、{{REF_IMAGE}}、{{PROMPT}} 占位符</div>
+          </div>
+          <div class="adjust-grid comfy-sliders">
+            <label>重绘幅度<output id="comfyDenoiseOut">0.78</output><input id="comfyDenoise" type="range" min="0.25" max="1" step="0.02" value="0.78"></label>
+            <label>深度强度<output id="comfyDepthStrOut">0.90</output><input id="comfyDepthStr" type="range" min="0" max="1.5" step="0.05" value="0.90"></label>
+            <label>法线强度<output id="comfyNormalStrOut">0.75</output><input id="comfyNormalStr" type="range" min="0" max="1.5" step="0.05" value="0.75"></label>
+            <label>采样步数<output id="comfyStepsOut">24</output><input id="comfySteps" type="range" min="8" max="50" step="1" value="24"></label>
+          </div>
+          <button type="button" class="generate-btn" id="comfyGenerateBtn"><span class="spark">✦</span><span id="comfyGenerateLabel">本地 ComfyUI 几何硬控生成</span></button>
+          <button type="button" class="secondary-button" id="comfyCancelBtn" hidden>取消本地生成</button>
+          <button type="button" class="secondary-button" id="comfyExportWorkflowBtn" title="导出标准 ComfyUI API JSON，可在 ComfyUI 中导入调整或作为自定义模板">导出工作流 JSON</button>
+        </div>
         <details class="gen-settings">
           <summary>生成设置（提示词 / 尺寸 / 抠图）</summary>
           <details class="advanced-prompt">
@@ -110,6 +157,7 @@ export function buildWorkbenchHTML() {
       <section class="panel-section model-section">
         <div class="section-head"><span class="section-title">模型与朝向</span><span class="count">GLB / OBJ / FBX</span></div>
         <label class="import-model" for="modelInput">${I('cube', 18)}<span><strong id="modelLabel">导入你的模型</strong><small>需带 UV · 支持拖入</small></span><input id="modelInput" type="file" accept=".glb,.obj,.fbx" hidden></label>
+        <button type="button" class="secondary-button mh-entry-btn" id="mhTopoBtn" title="使用 Houdini 20.5 引擎将非标准头模转为 UE5 严格 MetaHuman 拓扑并无损转烘 PBR 贴图">${I('wand', 14)}<span>转 MetaHuman 拓扑</span></button>
         <div class="orient-box" id="orientBox" hidden>
           <input id="appendModelInput" type="file" accept=".glb,.obj,.fbx" hidden>
           <div class="orient-actions">
@@ -368,17 +416,19 @@ export function buildWorkbenchHTML() {
           </div>
         </div>
         <div class="sync-normal-box" id="syncNormalRow" hidden>
-          <label class="checkbox-row" title="投射颜色的同时，基于同一张对齐源图与同一局部画笔选区，用色度抑制算法生成与颜色像素严格对齐的多频法线并用 RNM 叠回原法线"><input type="checkbox" id="syncNormalOnProject" checked>同步生成匹配法线细节（色法对齐 · RNM 叠加）</label>
-          <div class="preset-pills" id="syncNormalPresets" role="group" aria-label="法线材质预设">
-            <button type="button" class="active" data-sn-preset="sculpt">通用雕刻</button>
-            <button type="button" data-sn-preset="skin">皮肤/布料</button>
-            <button type="button" data-sn-preset="metal">金属/盔甲</button>
-            <button type="button" data-sn-preset="relief">深浮雕</button>
-          </div>
-          <label class="light-slider sync-normal-slider">凹凸强度<input id="syncNormalStrength" type="range" min="0.5" max="6" step="0.1" value="2.6"><output id="syncNormalStrengthVal">2.6</output></label>
-          <div class="sync-normal-quick" id="syncNormalQuick" hidden>
-            <button type="button" class="secondary-button compact-mini-btn" id="jumpNormalAdjustBtn">微调对齐法线深浅 →</button>
-            <button type="button" class="secondary-button compact-mini-btn" id="aiColorToNormalBtn" title="用 ChatGPT / Gemini 依据已上色表面语义生成黑白高度图并转物理法线">AI 由颜色转高度法线 →</button>
+          <label class="checkbox-row" title="投射颜色的同时，基于同一张对齐源图与同一局部画笔选区，用色度抑制算法生成与颜色像素严格对齐的多频法线并用 RNM 叠回原法线"><input type="checkbox" id="syncNormalOnProject">同步生成匹配法线细节（色法对齐 · RNM 叠加）</label>
+          <div class="sync-normal-body" id="syncNormalBody" hidden>
+            <div class="preset-pills" id="syncNormalPresets" role="group" aria-label="法线材质预设">
+              <button type="button" class="active" data-sn-preset="sculpt">通用雕刻</button>
+              <button type="button" data-sn-preset="skin">皮肤/布料</button>
+              <button type="button" data-sn-preset="metal">金属/盔甲</button>
+              <button type="button" data-sn-preset="relief">深浮雕</button>
+            </div>
+            <label class="light-slider sync-normal-slider">凹凸强度<input id="syncNormalStrength" type="range" min="0.5" max="6" step="0.1" value="2.6"><output id="syncNormalStrengthVal">2.6</output></label>
+            <div class="sync-normal-quick" id="syncNormalQuick" hidden>
+              <button type="button" class="secondary-button compact-mini-btn" id="jumpNormalAdjustBtn">微调对齐法线深浅 →</button>
+              <button type="button" class="secondary-button compact-mini-btn" id="aiColorToNormalBtn" title="用 ChatGPT / Gemini 依据已上色表面语义生成黑白高度图并转物理法线">AI 由颜色转高度法线 →</button>
+            </div>
           </div>
         </div>
         <div class="grazing-guard-row" id="grazingGuardRow">
@@ -554,6 +604,18 @@ export function buildWorkbenchHTML() {
       <button id="exportModel">${I('cube', 20)}<span><strong>完整 GLB 模型</strong><small>包含当前材质和贴图</small></span></button>
       <button id="exportPreview">${I('download', 20)}<span><strong>当前视图 PNG</strong><small>保存三维视口预览</small></span></button>
     </div>
+    <div class="export-mh-section" id="exportMhSection" hidden>
+      <div class="export-mh-head">
+        <strong>MetaHuman 严格拓扑网格</strong>
+        <span class="mh-badge-ok">24,049 点 / 24,002 面</span>
+      </div>
+      <div class="export-mh-actions">
+        <button type="button" class="secondary-button compact-mini-btn" id="exportMhObj">UE5 Conform OBJ</button>
+        <button type="button" class="secondary-button compact-mini-btn" id="exportMhFbx">UE5 Conform FBX</button>
+        <button type="button" class="secondary-button compact-mini-btn" id="exportMhHip">Houdini .hip</button>
+        <button type="button" class="secondary-button compact-mini-btn" id="exportMhRepairBtn">贴图修复…</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -606,6 +668,27 @@ export function buildWorkbenchHTML() {
       </div>
     </div>
 
+    <div class="relay-mode-bar relay-color-bar" id="relayColorModeBar" hidden>
+      <div class="relay-mode-group">
+        <span class="relay-mode-label">图 1 基准</span>
+        <div class="segmented" role="group" aria-label="视角基准底模模式">
+          <button type="button" class="active" id="relayGuideTexBtn" title="保留模型当前贴图与立体雕塑光，适合局部补图或二次精修">含当前贴图</button>
+          <button type="button" id="relayGuideClayBtn" title="屏蔽旧贴图干扰，仅输出纯雕塑灰模立体轮廓，最适合写实人脸防旧眉眼带偏">纯雕塑素模</button>
+        </div>
+      </div>
+      <div class="relay-mode-group">
+        <span class="relay-mode-label">投影模式</span>
+        <div class="segmented" role="group" aria-label="网页接力投影模式">
+          <button type="button" class="active" id="relayProjPerspBtn" title="保持当前透视视角（与实时预览一致）">当前透视</button>
+          <button type="button" id="relayProjOrthoBtn" title="切为无透视畸变的正交投影，最利于与参考图严格对齐五官">正交无畸变</button>
+        </div>
+      </div>
+      <div class="relay-geo-row">
+        <label class="checkbox-row" title="自动偏心正交紧裁切让模型占满 1:1 画幅，避免浪费分辨率和五官缩放漂移"><input type="checkbox" id="relayTightOrthoToggle" checked>正交紧裁切满帧</label>
+        <label class="checkbox-row" title="同时生成线性深度图 (Depth) 与视角法线图 (Normal)，可在网页或 ComfyUI 作为像素级硬约束"><input type="checkbox" id="relayGeoGuidesToggle">附带 Depth + Normal 几何锁图</label>
+      </div>
+    </div>
+
     <div class="relay-step">
       <div class="relay-step-head">
         <strong>① 按顺序发送图片到网页端</strong>
@@ -640,6 +723,75 @@ export function buildWorkbenchHTML() {
     <div class="relay-foot">
       <button type="button" class="secondary-button" id="relayCancelLockBtn">放弃接力并解锁视角</button>
       <button type="button" class="secondary-button" id="relayMinimizeBtn">收起卡片（保持锁视角）</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="mhModal">
+  <div class="api-modal mh-modal">
+    <div class="modal-head">
+      <div>
+        <div class="modal-kicker">Houdini 20.5 拓扑引擎</div>
+        <h2>转 MetaHuman 标准拓扑与贴图</h2>
+      </div>
+      <button type="button" id="closeMhModal" class="quiet" title="关闭">${I('close', 18)}</button>
+    </div>
+    <div class="mh-env-bar" id="mhEnvBar">正在检测本机 Houdini 环境…</div>
+    <div class="mh-source-card">
+      <div class="mh-source-head">
+        <strong>待转换头模</strong>
+        <button type="button" class="quiet-text" id="mhPickFileBtn">选择本地模型…</button>
+        <input id="mhFileInput" type="file" accept=".glb,.obj,.fbx" hidden>
+      </div>
+      <div class="mh-source-name" id="mhSourceName">请先导入模型或点击右侧选择文件（支持 GLB / OBJ / FBX）</div>
+    </div>
+    <div class="mh-options-grid">
+      <label class="checkbox-row"><input type="checkbox" id="mhEyeProtect" checked><span>独立眼球与实心眼窝保护（去眼睑黑边）</span></label>
+      <label class="checkbox-row"><input type="checkbox" id="mhYawAuto" checked><span>自动识别正面朝向（不勾则沿用工作台朝向）</span></label>
+      <label class="checkbox-row"><input type="checkbox" id="mhSaveHip" checked><span>同时保存 Houdini .hip 工程</span></label>
+      <div class="field-row"><label class="field-label" for="mhResolution">重烘贴图分辨率</label><select id="mhResolution" class="compact-input"><option value="2048" selected>2K（推荐 · 极速）</option><option value="4096">4K（超清）</option></select></div>
+      <div class="field-row"><label class="field-label" for="mhIterations">拓扑贴合精度</label><select id="mhIterations" class="compact-input"><option value="12">快速（12 轮）</option><option value="16" selected>标准（16 轮）</option><option value="22">精细（22 轮）</option></select></div>
+      <label class="mh-slider-row"><span>立体眉睫凸起平滑</span><output id="mhBrowSmoothOut">35%</output><input id="mhBrowSmooth" type="range" min="0" max="100" value="35"></label>
+      <label class="mh-slider-row"><span>面部表面贴合强度</span><output id="mhSnapStrengthOut">92%</output><input id="mhSnapStrength" type="range" min="30" max="100" value="92"></label>
+    </div>
+    <details class="mh-repair-box" id="mhRepairBox" open>
+      <summary class="mh-repair-head">
+        <strong>MetaHuman 贴图修复（秒级重修 · 无需重转拓扑）</strong>
+        <span class="mh-repair-badge" id="mhRepairBadge">转换后自动执行</span>
+      </summary>
+      <div class="mh-repair-grid">
+        <label class="checkbox-row"><input type="checkbox" id="mhRepNeck" checked><span>修复颈根断层与肩侧暗印</span></label>
+        <label class="checkbox-row"><input type="checkbox" id="mhRepEye" checked><span>净化眼睑边缘与残留灰影</span></label>
+        <label class="checkbox-row"><input type="checkbox" id="mhRepMouth" checked><span>平滑唇缝与嘴角接缝</span></label>
+        <label class="checkbox-row"><input type="checkbox" id="mhRepSeam" checked><span>消除后脑左右 UV 接缝</span></label>
+        <div class="field-row"><label class="field-label" for="mhRepBrowMode">眉毛处理</label><select id="mhRepBrowMode" class="compact-input"><option value="symmetry" selected>左右眉对称精修（推荐）</option><option value="remove">一键去眉保留毛孔（适配 Groom）</option><option value="keep">保持原始眉毛</option></select></div>
+        <label class="mh-slider-row"><span>肤色均匀度均衡</span><output id="mhRepEvenSkinOut">25%</output><input id="mhRepEvenSkin" type="range" min="0" max="100" value="25"></label>
+      </div>
+      <div class="mh-repair-actions" id="mhRepairActions" hidden>
+        <button type="button" class="secondary-button compact-mini-btn" id="mhRunRepairBtn">秒级重修贴图</button>
+        <button type="button" class="generate-btn compact-mini-btn" id="mhApplyRepairLayerBtn">同步修后贴图到工作台图层</button>
+      </div>
+    </details>
+    <div class="mh-progress-box" id="mhProgressBox" hidden>
+      <div class="mh-progress-top"><span id="mhProgressMsg">准备中…</span><strong id="mhProgressPct">0%</strong></div>
+      <div class="mh-progress-track"><div class="mh-progress-fill" id="mhProgressFill"></div></div>
+    </div>
+    <div class="mh-result-box" id="mhResultBox" hidden>
+      <div class="mh-result-head"><strong>转换完成 · 拓扑严格合规</strong><span class="mh-badge-ok" id="mhResultBadge">24,049 点 / 24,002 面</span></div>
+      <div class="mh-result-meta" id="mhResultMeta"></div>
+      <div class="mh-download-grid">
+        <button type="button" class="secondary-button compact-mini-btn" id="mhDlObj">UE5 Conform OBJ</button>
+        <button type="button" class="secondary-button compact-mini-btn" id="mhDlFbx">UE5 Conform FBX</button>
+        <button type="button" class="secondary-button compact-mini-btn" id="mhDlBaseColor">BaseColor PNG</button>
+        <button type="button" class="secondary-button compact-mini-btn" id="mhDlNormalDx">UE5 DirectX 法线</button>
+        <button type="button" class="secondary-button compact-mini-btn" id="mhDlOrm">UE5 ORM PNG</button>
+        <button type="button" class="secondary-button compact-mini-btn" id="mhDlHip">Houdini .hip</button>
+      </div>
+    </div>
+    <div class="modal-foot mh-modal-foot">
+      <button type="button" class="secondary-button" id="mhCancelBtn" hidden>取消转换</button>
+      <button type="button" class="generate-btn" id="mhLoadWorkbenchBtn" hidden>载入工作台精修 4K 贴图</button>
+      <button type="button" class="save-api" id="mhStartBtn">开始转换 MetaHuman 拓扑</button>
     </div>
   </div>
 </div>`;

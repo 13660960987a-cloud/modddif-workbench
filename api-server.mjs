@@ -1,10 +1,14 @@
 import http from 'node:http';
 import { readServerConfig, saveUserConfig, clearUserConfig } from './env-config.mjs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { join, normalize, extname, sep, dirname } from 'node:path';
+import { join, normalize, extname, sep, dirname, basename } from 'node:path';
+import { createMetaHumanManager } from './scripts/metahuman-bridge.mjs';
+import { normalizeComfyUrl, probeComfyUI, buildComfyWorkflow, runComfyGeneration, ComfyError } from './scripts/comfyui-bridge.mjs';
 
 const MAX_REQUEST = 160 * 1024 * 1024;
+const MAX_MODEL_UPLOAD = 320 * 1024 * 1024;
 const MAX_IMAGE = 64 * 1024 * 1024;
 const MAX_REFERENCES = 8;
 const DEFAULT_ORIGINS = [5173, 5174, 4173, 8787, 17860].flatMap(port => ['localhost', '127.0.0.1'].map(host => `http://${host}:${port}`));
@@ -107,33 +111,43 @@ async function generate(body, {fetchImpl, timeoutMs, signal}) {
       params[key] = body[key];
     }
   }
-  let payload;
+  if (body.input_fidelity != null) {
+    if (!['high', 'low'].includes(body.input_fidelity)) throw new ApiError('参数 input_fidelity 仅支持 high 或 low。');
+    params.input_fidelity = body.input_fidelity;
+  }
+  let editInputs = null;
   if (mode === 'edits') {
     const refs = extractReferences(body);
     const hasPrimary = Boolean(body.image);
     const primary = hasPrimary ? decodeDataUrl(body.image, '编辑用图片') : (refs[0] || decodeDataUrl(undefined, '编辑用图片'));
     const extraRefs = hasPrimary ? refs : refs.slice(1);
-    payload = new FormData();
-    Object.entries(params).forEach(([key, value]) => payload.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value)));
-    const extension = primary.type.split('/')[1];
-    const field = extraRefs.length > 0 ? 'image[]' : 'image';
-    payload.append(field, new Blob([primary.bytes], {type: primary.type}), `viewport.${extension}`);
-    extraRefs.forEach((ref, idx) => {
-      const refExt = ref.type.split('/')[1];
-      const fileName = extraRefs.length === 1 ? `reference.${refExt}` : `reference-${idx + 1}.${refExt}`;
-      payload.append(field, new Blob([ref.bytes], {type: ref.type}), fileName);
-    });
+    let mask = null;
     if (body.mask) {
-      const mask = decodeDataUrl(body.mask, '遮罩图片');
+      mask = decodeDataUrl(body.mask, '遮罩图片');
       if (mask.type !== 'image/png') throw new ApiError('编辑遮罩必须是 PNG 图片。');
-      payload.append('mask', new Blob([mask.bytes], {type: mask.type}), 'mask.png');
     }
+    editInputs = {primary, extraRefs, mask};
   } else {
     const hasRefs = Array.isArray(body.references) ? body.references.length > 0 : Boolean(body.references);
     if (body.image || body.reference || hasRefs || body.mask) throw new ApiError('文生图模式不发送参考图片；使用参考图片请切换到图生图模式。');
     headers['Content-Type'] = 'application/json';
-    payload = JSON.stringify(params);
   }
+  const buildPayload = currentParams => {
+    if (mode !== 'edits') return JSON.stringify(currentParams);
+    const form = new FormData();
+    Object.entries(currentParams).forEach(([key, value]) => form.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value)));
+    const {primary, extraRefs, mask} = editInputs;
+    const extension = primary.type.split('/')[1];
+    const field = extraRefs.length > 0 ? 'image[]' : 'image';
+    form.append(field, new Blob([primary.bytes], {type: primary.type}), `viewport.${extension}`);
+    extraRefs.forEach((ref, idx) => {
+      const refExt = ref.type.split('/')[1];
+      const fileName = extraRefs.length === 1 ? `reference.${refExt}` : `reference-${idx + 1}.${refExt}`;
+      form.append(field, new Blob([ref.bytes], {type: ref.type}), fileName);
+    });
+    if (mask) form.append('mask', new Blob([mask.bytes], {type: mask.type}), 'mask.png');
+    return form;
+  };
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
@@ -142,16 +156,30 @@ async function generate(body, {fetchImpl, timeoutMs, signal}) {
   signal?.addEventListener('abort', cancel, {once: true});
   const started = Date.now();
   try {
-    const upstream = await fetchImpl(endpoint, {method: 'POST', headers, body: payload, redirect: 'manual', signal: controller.signal});
-    if (upstream.status >= 300 && upstream.status < 400) throw new ApiError('API 返回了重定向；请把 API 地址改成服务商提供的最终地址。', 502);
-    const raw = await readLimited(upstream, MAX_REQUEST, 'API 返回内容');
+    let currentParams = {...params};
+    let fidelityFallback = false;
+    let upstream;
     let result;
-    try { result = JSON.parse(raw.toString('utf8')); } catch {
-      throw new ApiError(`API 返回了非 JSON 内容（HTTP ${upstream.status}）。请检查 API 地址和图片接口路径。`, 502);
-    }
-    if (!upstream.ok || result.error) {
-      const details = redact(result.error?.message || result.message || result.error || '服务商没有提供错误详情', apiKey);
-      throw new ApiError(`图片接口失败（HTTP ${upstream.status}）：${details}`, upstream.status === 429 ? 429 : 502);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      upstream = await fetchImpl(endpoint, {method: 'POST', headers, body: buildPayload(currentParams), redirect: 'manual', signal: controller.signal});
+      if (upstream.status >= 300 && upstream.status < 400) throw new ApiError('API 返回了重定向；请把 API 地址改成服务商提供的最终地址。', 502);
+      const raw = await readLimited(upstream, MAX_REQUEST, 'API 返回内容');
+      try { result = JSON.parse(raw.toString('utf8')); } catch {
+        throw new ApiError(`API 返回了非 JSON 内容（HTTP ${upstream.status}）。请检查 API 地址和图片接口路径。`, 502);
+      }
+      if (!upstream.ok || result.error) {
+        const rawErr = result.error?.message || result.message || result.error || '服务商没有提供错误详情';
+        // 部分 OpenAI 兼容代理网关尚未透传 input_fidelity，遇到 400 明确报该参数不支持时自动剥离重发 1 次。
+        if (attempt === 0 && upstream.status === 400 && currentParams.input_fidelity && /input_fidelity/i.test(String(rawErr))) {
+          const {input_fidelity: _drop, ...fallbackParams} = currentParams;
+          currentParams = fallbackParams;
+          fidelityFallback = true;
+          continue;
+        }
+        const details = redact(rawErr, apiKey);
+        throw new ApiError(`图片接口失败（HTTP ${upstream.status}）：${details}`, upstream.status === 429 ? 429 : 502);
+      }
+      break;
     }
     const item = result.data?.[0];
     let image;
@@ -172,6 +200,7 @@ async function generate(body, {fetchImpl, timeoutMs, signal}) {
     const upstreamMs = upstreamHeader ? Number(upstreamHeader) : NaN;
     const retries = upstream.headers?.get?.('x-litellm-attempted-retries');
     return {image: `data:${image.type};base64,${image.bytes.toString('base64')}`, revisedPrompt: typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined, requestedSize: size, mode,
+      ...(fidelityFallback ? {fidelityFallback: true} : {}),
       timing: {totalMs: Date.now() - started, ...(Number.isFinite(upstreamMs) ? {upstreamMs: Math.round(upstreamMs)} : {}), ...(retries != null ? {retries: Number(retries)} : {})}};
   } catch (error) {
     if (timedOut) throw new ApiError(`图片生成超时（${Math.round(timeoutMs / 1000)} 秒）。请稍后重试。`, 504);
@@ -195,8 +224,47 @@ async function serveStatic(root, request, response) {
   } catch { response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); response.end('未找到'); }
 }
 
-export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs = 240000, fetchImpl = fetch, configLoader = readServerConfig, staticRoot = null, saveConfig = saveUserConfig, clearConfig = clearUserConfig} = {}) {
+async function streamBodyToFile(stream, destPath, limit) {
+  const declared = Number(stream.headers?.['content-length'] ?? 0);
+  if (declared > limit) throw new ApiError('上传模型超过 320 MB 限制。', 413);
+  let total = 0;
+  await new Promise((resolve, reject) => {
+    const out = createWriteStream(destPath);
+    let settled = false;
+    const fail = err => {
+      if (settled) return;
+      settled = true;
+      try { out.destroy(); } catch {}
+      reject(err);
+    };
+    out.on('error', err => fail(new ApiError(`写入上传模型失败：${err.message}`, 500)));
+    out.on('finish', () => {
+      if (!settled) { settled = true; resolve(); }
+    });
+    stream.on('data', chunk => {
+      total += chunk.length;
+      if (total > limit) {
+        fail(new ApiError('上传模型超过 320 MB 限制。', 413));
+        try { stream.destroy(); } catch {}
+        return;
+      }
+      if (!out.write(chunk)) stream.pause();
+    });
+    out.on('drain', () => { try { stream.resume(); } catch {} });
+    stream.on('end', () => out.end());
+    stream.on('error', err => fail(new ApiError(`接收上传模型中断：${err.message}`, 400)));
+  });
+  if (total === 0) throw new ApiError('上传模型文件为空。', 400);
+  return total;
+}
+
+export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs = 240000, fetchImpl = fetch, configLoader = readServerConfig, staticRoot = null, saveConfig = saveUserConfig, clearConfig = clearUserConfig, metaHumanManager = null} = {}) {
   const origins = new Set(allowedOrigins);
+  let mhManager = metaHumanManager;
+  const getMhManager = () => {
+    if (!mhManager) mhManager = createMetaHumanManager();
+    return mhManager;
+  };
   const server = http.createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -206,7 +274,9 @@ export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs =
       response.end(JSON.stringify(data));
     };
     try {
-      if (staticRoot && !request.url.startsWith('/api/') && (request.method === 'GET' || request.method === 'HEAD')) {
+      const reqUrl = new URL(request.url, 'http://127.0.0.1');
+      const pathname = reqUrl.pathname;
+      if (staticRoot && !pathname.startsWith('/api/') && (request.method === 'GET' || request.method === 'HEAD')) {
         response.removeHeader('Cache-Control'); return serveStatic(staticRoot, request, response);
       }
       const host = request.headers.host || '';
@@ -221,9 +291,98 @@ export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs =
       if (request.method === 'OPTIONS') {
         if (!origin) throw new ApiError('缺少请求来源。', 403);
         response.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
-        response.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Workbench-Client');
+        response.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Workbench-Client, X-File-Name, X-Options');
         response.writeHead(204);
         return response.end();
+      }
+      if (pathname === '/api/metahuman/status' && request.method === 'GET') {
+        return send(200, getMhManager().getStatus());
+      }
+      if (pathname === '/api/metahuman/convert' && request.method === 'POST') {
+        if (!origin || !origins.has(origin)) throw new ApiError('只能在映纹工坊页面内发起 MetaHuman 拓扑转换。', 403);
+        const rawName = decodeURIComponent(String(request.headers['x-file-name'] || 'head.glb'));
+        const safeName = basename(rawName).replace(/[^\w.\-\u4e00-\u9fff]+/g, '_') || 'head.glb';
+        const ext = extname(safeName).toLowerCase();
+        if (!['.glb', '.obj', '.fbx'].includes(ext)) {
+          throw new ApiError('MetaHuman 拓扑转换仅支持 .glb / .obj / .fbx 模型文件。', 400);
+        }
+        let opts = {};
+        if (request.headers['x-options']) {
+          try { opts = JSON.parse(decodeURIComponent(String(request.headers['x-options']))); }
+          catch { throw new ApiError('转换参数格式无效。', 400); }
+        }
+        const manager = getMhManager();
+        const env = manager.getStatus();
+        if (!env.ready) throw new ApiError(env.reason || 'Houdini MetaHuman 转换环境未就绪。', 503);
+        const dirs = manager.allocateJobDirs();
+        const inputPath = join(dirs.jobDir, `input${ext}`);
+        await streamBodyToFile(request, inputPath, MAX_MODEL_UPLOAD);
+        const job = manager.startJob({ ...dirs, inputPath, originalName: safeName, options: opts });
+        return send(202, { job });
+      }
+      const mhJobMatch = pathname.match(/^\/api\/metahuman\/jobs\/([A-Za-z0-9_-]{6,64})(?:\/(cancel|repair|file\/([^/]+)))?$/);
+      if (mhJobMatch) {
+        const [, jobId, subAction, fileParam] = mhJobMatch;
+        const manager = getMhManager();
+        if (!subAction && request.method === 'GET') {
+          const job = manager.getJob(jobId);
+          if (!job) throw new ApiError('转换任务不存在。', 404);
+          return send(200, { job });
+        }
+        if (subAction === 'cancel' && request.method === 'POST') {
+          if (!origin || !origins.has(origin)) throw new ApiError('只能在工作台页面中取消转换任务。', 403);
+          const job = manager.cancelJob(jobId);
+          if (!job) throw new ApiError('转换任务不存在。', 404);
+          return send(200, { job });
+        }
+        if (subAction === 'repair' && request.method === 'POST') {
+          if (!origin || !origins.has(origin)) throw new ApiError('只能在工作台页面中执行贴图修复。', 403);
+          let body = {};
+          const rawBody = await readLimited(request, 32 * 1024, '修复参数');
+          if (rawBody.length > 0) {
+            try { body = JSON.parse(rawBody.toString('utf8')); }
+            catch { throw new ApiError('修复参数 JSON 格式无效。', 400); }
+          }
+          const job = await manager.repairJob(jobId, body);
+          return send(200, { job });
+        }
+        if (fileParam != null && request.method === 'GET') {
+          const resolved = manager.resolveJobFile(jobId, decodeURIComponent(fileParam));
+          if (resolved.error) throw new ApiError(resolved.error, resolved.status || 400);
+          const headers = { 'Content-Type': resolved.mime };
+          if (reqUrl.searchParams.get('inline') !== '1') {
+            headers['Content-Disposition'] = `attachment; filename="${resolved.fileName}"`;
+          }
+          response.writeHead(200, headers);
+          createReadStream(resolved.path).pipe(response);
+          return;
+        }
+      }
+      if (pathname === '/api/comfyui/status' && request.method === 'GET') {
+        const rawComfyUrl = reqUrl.searchParams.get('url') || undefined;
+        return send(200, await probeComfyUI(rawComfyUrl, {fetchImpl}));
+      }
+      if (pathname === '/api/comfyui/workflow' && request.method === 'POST') {
+        if (!origin || !origins.has(origin)) throw new ApiError('只能在映纹工坊页面内导出 ComfyUI 工作流。', 403);
+        if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] || '')) throw new ApiError('请求必须使用 JSON 格式。', 415);
+        let body = {};
+        const rawBody = await readLimited(request, 2 * 1024 * 1024, '工作流参数');
+        if (rawBody.length > 0) {
+          try { body = JSON.parse(rawBody.toString('utf8')); }
+          catch { throw new ApiError('工作流参数 JSON 格式无效。'); }
+        }
+        return send(200, {workflow: buildComfyWorkflow(body)});
+      }
+      if (pathname === '/api/comfyui/generate' && request.method === 'POST') {
+        if (!origin || !origins.has(origin)) throw new ApiError('只能在映纹工坊页面内调用本地 ComfyUI 生成。', 403);
+        if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] || '')) throw new ApiError('请求必须使用 JSON 格式。', 415);
+        const rawBody = await readLimited(request, MAX_REQUEST, 'ComfyUI 请求');
+        let body;
+        try { body = JSON.parse(rawBody.toString('utf8')); } catch { throw new ApiError('ComfyUI 请求 JSON 格式无效。'); }
+        const clientGone = new AbortController();
+        response.on('close', () => { if (!response.writableEnded) clientGone.abort(); });
+        const result = await runComfyGeneration({...body, fetchImpl, timeoutMs, signal: clientGone.signal});
+        return send(200, result);
       }
       if (request.url === '/api/models' && request.method === 'GET') {
         const config = configLoader();
@@ -271,6 +430,15 @@ export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs =
             'POST /api/generate': '调用图片模型生成（edits / generations）',
             'GET /api/automation': '浏览器自动化方法说明（不是 HTTP 控制端点）',
             'GET /api/automation/guide': 'AI 使用与验收指南',
+            'GET /api/comfyui/status': '探测本机 ComfyUI 服务、可用底模与 ControlNet/CLIP 列表',
+            'POST /api/comfyui/workflow': '按指定预设、模型与权重参数生成可下载的 ComfyUI API JSON 工作流',
+            'POST /api/comfyui/generate': '提交基准视角 + Depth/Normal 几何硬控图到本地 ComfyUI 生成并自动轮询返回结果',
+            'GET /api/metahuman/status': '检测本机 Houdini 与 MetaHuman 模板状态',
+            'POST /api/metahuman/convert': '流式上传头模并启动 Houdini MetaHuman 拓扑与贴图转换任务',
+            'GET /api/metahuman/jobs/:jobId': '查询 MetaHuman 转换任务进度与报告',
+            'POST /api/metahuman/jobs/:jobId/cancel': '取消运行中的 MetaHuman 转换任务',
+            'POST /api/metahuman/jobs/:jobId/repair': '对已完成的 MetaHuman 贴图执行秒级后处理修复',
+            'GET /api/metahuman/jobs/:jobId/file/:name': '下载转换生成的 OBJ/FBX/GLB/贴图或 HIP 文件',
           },
           note: '自动化方法仅在已打开的同源浏览器页面中通过 window.__workbenchAuto 调用；这里没有未实现的 HTTP 控制端点。页面必须打开且已导入模型。',
         });
@@ -293,7 +461,7 @@ export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs =
       response.on('close', () => { if (!response.writableEnded) clientGone.abort(); });
       const result = await generate(body, {fetchImpl, timeoutMs, signal: clientGone.signal});
       send(200, result);
-    } catch (error) { send(error.status || 500, {error: error instanceof ApiError ? error.message : '本地代理处理失败，请重试。'}); }
+    } catch (error) { send(error.status || 500, {error: (error instanceof ApiError || error instanceof ComfyError) ? error.message : '本地代理处理失败，请重试。'}); }
   });
   server.requestTimeout = timeoutMs + 30000;
   server.headersTimeout = 10000;

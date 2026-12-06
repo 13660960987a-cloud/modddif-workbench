@@ -259,3 +259,65 @@ test('multi-reference edit packs all references and rejects >8 or generations mo
     assert.match((await genErr.json()).error, /图生图/);
   });
 });
+
+test('input_fidelity forwards on edits and automatically retries once if upstream 400 rejects it', async () => {
+  let seen = [];
+  await withServer(async (_url, init) => {
+    const val = init.body.get('input_fidelity');
+    seen.push(val);
+    if (seen.length === 2) {
+      return Response.json({error: {message: 'Unknown parameter: input_fidelity'}}, {status: 400});
+    }
+    return Response.json({data: [{b64_json: b64}]});
+  }, async url => {
+    const okRes = await post(url, {mode: 'edits', image, reference: image, input_fidelity: 'high'});
+    assert.equal(okRes.status, 200);
+    assert.equal((await okRes.json()).fidelityFallback, undefined);
+
+    const fbRes = await post(url, {mode: 'edits', image, reference: image, input_fidelity: 'high'});
+    assert.equal(fbRes.status, 200);
+    assert.equal((await fbRes.json()).fidelityFallback, true);
+    assert.deepEqual(seen, ['high', 'high', null]);
+
+    const badVal = await post(url, {mode: 'edits', image, input_fidelity: 'ultra'});
+    assert.equal(badVal.status, 400);
+    assert.match((await badVal.json()).error, /input_fidelity/);
+  });
+});
+
+test('comfyui status, workflow and generate endpoints work and enforce same-origin on mutations', async () => {
+  await withServer(async (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/object_info')) {
+      return Response.json({
+        CheckpointLoaderSimple: {input: {required: {ckpt_name: [['sdxl.safetensors']]}}},
+        ControlNetLoader: {input: {required: {control_net_name: [['depth_cn.safetensors', 'normal_cn.safetensors']]}}},
+      });
+    }
+    if (u.endsWith('/upload/image')) return Response.json({name: 'up.png'});
+    if (u.endsWith('/prompt')) return Response.json({prompt_id: 'pid-api-1'});
+    if (u.includes('/history/pid-api-1')) {
+      return Response.json({'pid-api-1': {status: {status_str: 'success'}, outputs: {'17': {images: [{filename: 'r.png', subfolder: '', type: 'output'}]}}}});
+    }
+    if (u.includes('/view?')) return new Response(Buffer.from(b64, 'base64'), {status: 200, headers: {'Content-Type': 'image/png'}});
+    throw new Error(`unexpected ${u} ${init?.method}`);
+  }, async url => {
+    const st = await (await fetch(`${url}/api/comfyui/status?url=${encodeURIComponent('http://127.0.0.1:8188')}`)).json();
+    assert.equal(st.connected, true);
+    assert.equal(st.depthControlNet, 'depth_cn.safetensors');
+
+    const badOrigin = await fetch(`${url}/api/comfyui/workflow`, {method: 'POST', headers: {'Content-Type': 'application/json', Origin: 'https://evil.example'}, body: JSON.stringify({})});
+    assert.equal(badOrigin.status, 403);
+
+    const wfRes = await fetch(`${url}/api/comfyui/workflow`, {method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin}, body: JSON.stringify({preset: 'sdxl-dual-cn', checkpoint: 'sdxl.safetensors', depthControlNet: 'depth_cn.safetensors'})});
+    assert.equal(wfRes.status, 200);
+    const wfJson = await wfRes.json();
+    assert.equal(wfJson.workflow['1'].inputs.ckpt_name, 'sdxl.safetensors');
+
+    const genRes = await fetch(`${url}/api/comfyui/generate`, {method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin}, body: JSON.stringify({baseUrl: 'http://127.0.0.1:8188', baseImage: image, depthImage: image, normalImage: image, workflowOptions: {preset: 'sdxl-dual-cn'}})});
+    assert.equal(genRes.status, 200);
+    const genJson = await genRes.json();
+    assert.equal(genJson.promptId, 'pid-api-1');
+    assert.ok(genJson.image.startsWith('data:image/png;base64,'));
+  });
+});

@@ -22,6 +22,21 @@ const TARGETS = [
 
 function run(cmd, opts) { execSync(cmd, { stdio: 'inherit', ...opts }); }
 
+/**
+ * 复制 MetaHuman 本地桥接脚本与 Python 引擎目录到发行包运行时目录，避免 api-server 静态导入缺失。
+ * @param {string} destRoot 目标运行时根目录（macOS 为 Resources，Windows 为应用根目录）
+ */
+function copyMetaHumanRuntime(destRoot) {
+  const scriptsDest = join(destRoot, 'scripts');
+  mkdirSync(scriptsDest, { recursive: true });
+  cpSync(join(root, 'scripts', 'metahuman-bridge.mjs'), join(scriptsDest, 'metahuman-bridge.mjs'));
+  cpSync(join(root, 'scripts', 'comfyui-bridge.mjs'), join(scriptsDest, 'comfyui-bridge.mjs'));
+  cpSync(join(root, 'scripts', 'metahuman_engine'), join(scriptsDest, 'metahuman_engine'), {
+    recursive: true,
+    filter: src => !src.includes('__pycache__') && !src.endsWith('.pyc'),
+  });
+}
+
 // 1. Build the web page
 console.log('Building web page...');
 run('node node_modules/vite/bin/vite.js build', { cwd: root });
@@ -79,6 +94,7 @@ for (const target of TARGETS) {
     cpSync(join(root, 'env-config.mjs'), join(resources, 'env-config.mjs'));
     mkdirSync(join(resources, 'src'), { recursive: true });
     cpSync(join(root, 'src', 'ai-guide.js'), join(resources, 'src', 'ai-guide.js'));
+    copyMetaHumanRuntime(resources);
     cpSync(join(root, 'scripts', 'launcher.mjs'), join(resources, 'launcher.mjs'));
 
     // Shell launcher
@@ -121,6 +137,7 @@ for (const target of TARGETS) {
     cpSync(join(root, 'env-config.mjs'), join(appDir, 'env-config.mjs'));
     mkdirSync(join(appDir, 'src'), { recursive: true });
     cpSync(join(root, 'src', 'ai-guide.js'), join(appDir, 'src', 'ai-guide.js'));
+    copyMetaHumanRuntime(appDir);
     cpSync(join(root, 'scripts', 'launcher.mjs'), join(appDir, 'launcher.mjs'));
 
     // .bat launcher

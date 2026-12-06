@@ -516,6 +516,10 @@ input[type=range]:disabled{opacity:.35}
 .relay-mode-label{font-size:11.5px;font-weight:600;color:#e5e7e6}
 .relay-mode-bar .segmented{margin-bottom:0;width:auto;flex:none}
 .relay-mode-bar .segmented button{padding:4px 10px;font-size:11px;white-space:nowrap}
+.relay-color-bar{gap:12px}
+.relay-mode-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sync-normal-body{display:flex;flex-direction:column;gap:5px}
+.sync-normal-body[hidden]{display:none}
 
 /* ── 色法同步详情选项 & 3D 纯法线雕刻笔刷面板 ───────────────────────────────── */
 .sync-normal-box{margin:6px 0 4px;padding:7px 9px;border:1px solid #2c3237;border-radius:6px;background:#14181b;display:flex;flex-direction:column;gap:5px}
@@ -634,3 +638,68 @@ input[type=range]:disabled{opacity:.35}
 .grazing-guard-row{margin:8px 0 6px;padding:7px 8px;border:1px solid #262c32;border-radius:6px;background:#14171a}
 .grazing-label{display:block;font-size:10.5px;color:#aeb7bd;margin-bottom:4px}
 .grazing-pills{grid-template-columns:repeat(3,minmax(0,1fr));margin:0}
+
+/* ── MetaHuman 拓扑与贴图转换弹窗与快捷导出区 ────────────────────────────────────── */
+.mh-entry-btn{margin-top:8px;border-color:#495a66;background:#141d23;color:#cfe7f5}
+.mh-entry-btn:hover:not(:disabled){border-color:var(--accent);background:#251b18;color:#ffd8ca}
+.mh-modal{width:min(520px,calc(100vw - 28px));max-height:90vh;overflow:auto}
+.mh-env-bar{margin-top:10px;padding:7px 10px;border-radius:6px;font-size:10.5px;background:#14171a;border:1px solid #2b3136;color:#9da7ad}
+.mh-env-bar.ready{background:#12221c;border-color:#264c3d;color:#8ae0b8}
+.mh-env-bar.error{background:#281715;border-color:#5a2d28;color:#f4a298}
+.mh-source-card{margin-top:10px;padding:9px 11px;border-radius:6px;background:#121417;border:1px solid #262a2e}
+.mh-source-head{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#d6dce0;margin-bottom:4px}
+.mh-source-name{font-size:10.5px;color:#8fa0a8;word-break:break-all;font-family:var(--mono)}
+.mh-options-grid{margin-top:10px;display:flex;flex-direction:column;gap:4px;padding:9px 11px;border-radius:6px;background:#121518;border:1px solid #252a2f}
+.mh-options-grid .checkbox-row{margin-top:4px;color:#cad2d7}
+.mh-options-grid .field-row{margin-top:6px}
+.mh-options-grid .compact-input{width:146px}
+.mh-slider-row{display:grid;grid-template-columns:1fr auto;gap:5px;margin-top:6px;color:#aeb7bd;font-size:10.5px;margin-bottom:0}
+.mh-slider-row output{font-family:var(--mono);color:#dce3e8;font-size:10px}
+.mh-slider-row input{grid-column:1/-1;width:100%;margin:0;padding:0;accent-color:var(--accent)}
+.mh-repair-box{margin-top:10px;padding:9px 11px;border-radius:6px;background:#111519;border:1px solid #26313a}
+.mh-repair-head{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;list-style:none;font-size:11px;color:#dbe4ea;user-select:none}
+.mh-repair-head::-webkit-details-marker{display:none}
+.mh-repair-badge{font-size:10px;padding:1px 7px;border-radius:999px;background:#19252d;border:1px solid #2f4857;color:#8cc8e6;white-space:nowrap}
+.mh-repair-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 10px;margin-top:8px}
+.mh-repair-grid .checkbox-row{margin-top:2px;color:#cad2d7}
+.mh-repair-grid .field-row,.mh-repair-grid .mh-slider-row{grid-column:1/-1;margin-top:4px}
+.mh-repair-grid .compact-input{width:205px}
+.mh-repair-actions{display:grid;grid-template-columns:auto 1fr;gap:8px;margin-top:9px;padding-top:8px;border-top:1px solid #212a31}
+.mh-repair-actions[hidden]{display:none}
+.mh-repair-actions .secondary-button,.mh-repair-actions .generate-btn{margin-top:0;height:30px;padding:0 12px}
+.mh-progress-box{margin-top:11px;padding:9px 11px;border-radius:6px;background:#13171b;border:1px solid #2a333b}
+.mh-progress-top{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:#d2dce2;margin-bottom:6px;gap:8px}
+.mh-progress-track{height:6px;border-radius:99px;background:#1d2328;overflow:hidden}
+.mh-progress-fill{height:100%;width:0%;background:linear-gradient(90deg,#f2795c,#f5a67e);transition:width .25s ease}
+.mh-result-box{margin-top:11px;padding:10px 11px;border-radius:7px;background:#111d19;border:1px solid #284c3e}
+.mh-result-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:#dff5ea}
+.mh-badge-ok{font:500 10px var(--mono);padding:2px 7px;border-radius:99px;background:#193529;border:1px solid #306850;color:#8be8be;white-space:nowrap}
+.mh-result-meta{margin-top:5px;font-size:10.5px;line-height:1.5;color:#a5c9b9}
+.mh-download-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:9px}
+.mh-modal-foot{gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.mh-modal-foot .secondary-button,.mh-modal-foot .generate-btn{width:auto;margin-top:0;height:34px;padding:0 12px}
+.export-mh-section{margin-top:12px;padding-top:11px;border-top:1px solid #262c31}
+.export-mh-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:11px;color:#d8e4e8}
+.export-mh-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+
+/* ── 源头几何对齐与本地 ComfyUI ControlNet 硬控工作区 ────────────────────────────── */
+.gen-engine-seg{margin:6px 0 8px}
+.gen-engine-seg button{font-size:10.5px;padding:5px 4px;white-space:nowrap}
+.geo-lock-opts{display:flex;flex-direction:column;gap:4px;margin:7px 0 6px;padding:6px 8px;border:1px solid #262c32;border-radius:6px;background:#13161a}
+.geo-lock-opts .checkbox-row{margin-top:0;font-size:10.5px;color:#cbd4da}
+.comfy-panel{display:flex;flex-direction:column;gap:7px;margin-top:4px}
+.comfy-panel[hidden]{display:none}
+.comfy-url-row{display:grid;grid-template-columns:1fr auto;gap:6px;align-items:center}
+.comfy-status-bar{padding:6px 8px;border-radius:6px;font-size:10.5px;background:#14171a;border:1px solid #2a3036;color:#9da7ad;line-height:1.35}
+.comfy-status-bar.connected{background:#12221c;border-color:#264c3d;color:#8ae0b8}
+.comfy-status-bar.offline{background:#231b17;border-color:#4b3528;color:#f0be9c}
+.comfy-field{display:flex;flex-direction:column;gap:3px;font-size:10.5px;color:#aeb7bd}
+.comfy-field select,.comfy-url-row .compact-input{width:100%}
+.comfy-custom-field{display:flex;flex-direction:column;gap:5px;padding:7px 8px;border-radius:6px;background:#121519;border:1px dashed #333b42}
+.comfy-custom-field[hidden]{display:none}
+.comfy-sliders{gap:6px}
+.comfy-sliders label{font-size:10px}
+.relay-geo-row{width:100%;display:flex;flex-wrap:wrap;gap:6px 14px;padding-top:6px;border-top:1px solid #22272d}
+.relay-geo-row .checkbox-row{margin-top:0;font-size:11px;color:#cfe0ea}
+.relay-asset-card.guide{border-color:#2e4f63;background:#111b22}
+.relay-asset-card.guide .relay-asset-badge{color:#8ad4f5}
