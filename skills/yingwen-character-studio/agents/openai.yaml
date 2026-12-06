@@ -1,0 +1,4 @@
+interface:
+  display_name: "映纹工坊 · 电影级角色与文创全链路"
+  short_description: "协同映纹工坊与 Blender/Houdini/UE5/Tripo 完成 4K PBR、面部精修、防穿模绑定、Groom Lookdev、Q 版手办 3D 打印与 300 DPI 全息文创。"
+  default_prompt: "请读取 $yingwen-character-studio，先探测本机映纹工坊服务与工具链状态，再按我的目标阶段制定方案并执行。"

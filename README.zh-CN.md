@@ -6,7 +6,12 @@
 
 ![三阶段实测对比：Tripo 原生 4K → 映纹 4K BaseColor → 映纹真 4K 法线](docs/images/16-cycles-3stage-hero-en.png)
 
-> **v1.8.1 最新升级（双法线防拉丝 + 斜 45° 补投）**：
+> **v2.0.0 最新升级（角色全链路 UE5 IK + 跨平台 AI Skill + 内置 MCP Server）**：
+> - **角色全链路装配 · UE5 IK**：打通头/身/发 180 cm 归一化组装、UE5 Manny 游戏骨架与裙摆/挂件链、`weight^8` 抗重影与 5 类 `ORM` 物理区间防护、零骨骼头发 `UVWind` + `WindData` WPO 微飘编码，以及自动生成 `IK_Rig` / `IKRetargeter` 与 `M_Hair_WPO` 脚本（详见 [docs/character-pipeline-v2.md](docs/character-pipeline-v2.md)）。
+> - **跨平台 AI Skill（`yingwen-character-studio`）**：将 4K PBR、MetaHuman 面部高度场、防穿模绑定、Groom & UE 5.9 Lookdev、Tripo `H3.5` 手办打印预检与 `300 DPI` 文创全息打包为渐进式披露 Skill，支持 `GET /api/skills` 与前端顶栏 **`AI Skill`** 一键导出。
+> - **内置零依赖 MCP Server（`yingwen-workbench`）**：运行 `npm run register-mcp` 即可同步接入 `Claude Code` / `OpenAI Codex` / `Google Antigravity`，让 AI 在任意目录自动读 Skill 并直传本地模型路径驱动流水线。
+
+> **v1.8.1 更新要点（双法线防拉丝 + 斜 45° 补投）**：
 > - **双法线掠射角防拉丝保护（`严格 60° / 标准 68° / 宽松 80°`）**：结合平滑顶点法线与逐片元真实三角形几何面法线（`cross(dFdx(P), dFdy(P))`），严防单正视角强投在额头深槽、眉弓侧壁产生斜纹拉丝（黑角面具 `严格 60°` 实测拦截 `2,820,538 px / 16.81% UV` 陡坡区）。
 > - **新增 4 个水平斜 45° 补投视角 + `a^6` 主导融合**：支持 `正视 / 前左45° / 前右45°` 一键切镜补投及 `6 正面 / + 前斜 45° / 8 面环绕` 多视角合批，`facing^6` 权重让正对陡坡的 45° 视角以 `>20:1` 优势接管，在 **纯 Unlit Albedo** 与 **极端侧光重照** 下均无接缝拉丝。
 >
@@ -136,12 +141,13 @@
 ```sh
 npm install
 npm run dev                # 前端 http://127.0.0.1:5173 ，本地代理 :8787
-npm test                   # 运行全部 73 项单元测试
+npm test                   # 运行全部 107 项单元测试
 npm run build              # Vite 生产构建到 dist/
 node scripts/package.mjs   # 打包 Mac arm64 / Mac x64 / Windows x64 安装包到 packages/
 ```
 
 - 自动化发现协议与 `window.__workbenchAuto` 调用说明详见 [docs/AI_HANDOFF.md](docs/AI_HANDOFF.md)、[docs/TRIPO_AI_POLICY.md](docs/TRIPO_AI_POLICY.md) 与 [README_API.md](README_API.md)。
+- **内置跨平台 AI Skill 与标准 MCP Server（`yingwen-workbench`）**：运行 `node skills/yingwen-character-studio/scripts/sync_skill_to_agents.mjs && npm run register-mcp`（或点击顶栏 **`AI Skill`** 按钮），即可将全链路 Skill 与标准 MCP Server（`scripts/mcp-server.mjs`）接入 `Claude Code` / `OpenAI Codex` / `Google Antigravity`，让 AI 在任意目录免开网页直接读 Skill 并传本地模型路径驱动 MetaHuman / 绑骨 / ComfyUI 管线；也可访问 `GET /api/skills/yingwen-character-studio?bundle=1` 下载单页投喂网页端大模型。
 - 本地开发者可通过 `.env`（受 `.gitignore` 与打包脚本严格排除）或软件「接口设置」管理私有接口配置，严禁向公网暴露本机代理。
 
 ![本地历史存档与版本快照](docs/images/14-history-archive.png)

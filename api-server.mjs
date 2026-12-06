@@ -2,9 +2,11 @@ import http from 'node:http';
 import { readServerConfig, saveUserConfig, clearUserConfig } from './env-config.mjs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join, normalize, extname, sep, dirname, basename } from 'node:path';
 import { createMetaHumanManager } from './scripts/metahuman-bridge.mjs';
+import { createCharacterPipelineManager } from './scripts/character-rig-bridge.mjs';
+import { createSkillRegistry, SKILL_NAME_RE, REF_FILE_RE } from './scripts/skill-registry.mjs';
 import { normalizeComfyUrl, probeComfyUI, buildComfyWorkflow, runComfyGeneration, ComfyError } from './scripts/comfyui-bridge.mjs';
 
 const MAX_REQUEST = 160 * 1024 * 1024;
@@ -258,12 +260,22 @@ async function streamBodyToFile(stream, destPath, limit) {
   return total;
 }
 
-export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs = 240000, fetchImpl = fetch, configLoader = readServerConfig, staticRoot = null, saveConfig = saveUserConfig, clearConfig = clearUserConfig, metaHumanManager = null} = {}) {
+export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs = 240000, fetchImpl = fetch, configLoader = readServerConfig, staticRoot = null, saveConfig = saveUserConfig, clearConfig = clearUserConfig, metaHumanManager = null, characterManager = null, skillRegistry = null} = {}) {
   const origins = new Set(allowedOrigins);
   let mhManager = metaHumanManager;
   const getMhManager = () => {
     if (!mhManager) mhManager = createMetaHumanManager();
     return mhManager;
+  };
+  let charManager = characterManager;
+  const getCharManager = () => {
+    if (!charManager) charManager = createCharacterPipelineManager();
+    return charManager;
+  };
+  let skRegistry = skillRegistry;
+  const getSkillRegistry = () => {
+    if (!skRegistry) skRegistry = createSkillRegistry();
+    return skRegistry;
   };
   const server = http.createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
@@ -358,6 +370,82 @@ export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs =
           return;
         }
       }
+      if (pathname === '/api/character/status' && request.method === 'GET') {
+        return send(200, getCharManager().getStatus());
+      }
+      if (pathname === '/api/character/jobs' && request.method === 'POST') {
+        if (!origin || !origins.has(origin)) throw new ApiError('只能在映纹工坊页面内启动角色全链路流水线。', 403);
+        const manager = getCharManager();
+        const env = manager.getStatus();
+        if (!env.ready) throw new ApiError(env.reason || 'Blender 角色全链路环境未就绪。', 503);
+        const rawBuf = await readLimited(request, MAX_MODEL_UPLOAD, '角色模型数据');
+        const ctype = String(request.headers['content-type'] || '');
+        const dirs = manager.allocateJobDirs();
+        let headPath = null, bodyPath = null, hairPath = null, opts = {};
+        if (/^multipart\/form-data/i.test(ctype)) {
+          const form = await new Response(rawBuf, { headers: { 'content-type': ctype } }).formData();
+          const optRaw = form.get('options');
+          if (typeof optRaw === 'string' && optRaw.trim()) {
+            try { opts = JSON.parse(optRaw); } catch { throw new ApiError('角色流水线参数 JSON 格式无效。', 400); }
+          }
+          const saveFormFile = async (field, prefix) => {
+            const f = form.get(field);
+            if (!f || typeof f === 'string') return null;
+            const ext = extname(basename(f.name || `${prefix}.glb`)).toLowerCase() || '.glb';
+            if (!['.glb', '.obj', '.fbx'].includes(ext)) throw new ApiError(`部件 ${field} 仅支持 .glb / .obj / .fbx 格式。`, 400);
+            const dest = join(dirs.jobDir, `${prefix}${ext}`);
+            await writeFile(dest, Buffer.from(await f.arrayBuffer()));
+            return dest;
+          };
+          headPath = await saveFormFile('head', 'head');
+          bodyPath = await saveFormFile('body', 'body');
+          hairPath = await saveFormFile('hair', 'hair');
+        } else {
+          let body;
+          try { body = JSON.parse(rawBuf.toString('utf8')); } catch { throw new ApiError('请求必须使用 multipart/form-data 或有效 JSON。', 400); }
+          opts = body.options && typeof body.options === 'object' ? body.options : {};
+          const saveBase64Model = async (item, prefix) => {
+            if (!item?.base64) return null;
+            const ext = extname(basename(item.name || `${prefix}.glb`)).toLowerCase() || '.glb';
+            if (!['.glb', '.obj', '.fbx'].includes(ext)) throw new ApiError(`部件 ${prefix} 仅支持 .glb / .obj / .fbx 格式。`, 400);
+            const dest = join(dirs.jobDir, `${prefix}${ext}`);
+            await writeFile(dest, Buffer.from(String(item.base64), 'base64'));
+            return dest;
+          };
+          headPath = await saveBase64Model(body.head, 'head');
+          bodyPath = await saveBase64Model(body.body, 'body');
+          hairPath = await saveBase64Model(body.hair, 'hair');
+        }
+        const job = manager.startJob({ ...dirs, headPath, bodyPath, hairPath, options: opts });
+        return send(202, { job });
+      }
+      const charJobMatch = pathname.match(/^\/api\/character\/jobs\/([A-Za-z0-9_-]{6,64})(?:\/(cancel|file\/([^/]+)))?$/);
+      if (charJobMatch) {
+        const [, jobId, subAction, fileParam] = charJobMatch;
+        const manager = getCharManager();
+        if (!subAction && request.method === 'GET') {
+          const job = manager.getJob(jobId);
+          if (!job) throw new ApiError('角色流水线任务不存在。', 404);
+          return send(200, { job });
+        }
+        if (subAction === 'cancel' && request.method === 'POST') {
+          if (!origin || !origins.has(origin)) throw new ApiError('只能在工作台页面中取消角色任务。', 403);
+          const job = manager.cancelJob(jobId);
+          if (!job) throw new ApiError('角色流水线任务不存在。', 404);
+          return send(200, { job });
+        }
+        if (fileParam != null && request.method === 'GET') {
+          const resolved = manager.resolveJobFile(jobId, decodeURIComponent(fileParam));
+          if (resolved.error) throw new ApiError(resolved.error, resolved.status || 400);
+          const headers = { 'Content-Type': resolved.mime };
+          if (reqUrl.searchParams.get('inline') !== '1') {
+            headers['Content-Disposition'] = `attachment; filename="${resolved.fileName}"`;
+          }
+          response.writeHead(200, headers);
+          createReadStream(resolved.path).pipe(response);
+          return;
+        }
+      }
       if (pathname === '/api/comfyui/status' && request.method === 'GET') {
         const rawComfyUrl = reqUrl.searchParams.get('url') || undefined;
         return send(200, await probeComfyUI(rawComfyUrl, {fetchImpl}));
@@ -421,7 +509,7 @@ export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs =
       if (request.url === '/api/automation' && request.method === 'GET') {
         return send(200, {
           service: '映纹工坊 自动化接口',
-          version: '1.8.1',
+          version: '2.0.0',
           endpoints: {
             'GET /api/health': '服务状态',
             'GET /api/config': '接口配置（不含密钥）',
@@ -439,9 +527,70 @@ export function createProxyServer({allowedOrigins = DEFAULT_ORIGINS, timeoutMs =
             'POST /api/metahuman/jobs/:jobId/cancel': '取消运行中的 MetaHuman 转换任务',
             'POST /api/metahuman/jobs/:jobId/repair': '对已完成的 MetaHuman 贴图执行秒级后处理修复',
             'GET /api/metahuman/jobs/:jobId/file/:name': '下载转换生成的 OBJ/FBX/GLB/贴图或 HIP 文件',
+            'GET /api/character/status': '检测本机 Blender / Houdini / UE5 角色全链路环境就绪状态',
+            'POST /api/character/jobs': '上传头/身/发部件并启动 180cm 组装、UE5 Manny 绑骨、头发 WPO 编码与 UE5 IK 重定向导出任务',
+            'GET /api/character/jobs/:jobId': '查询角色全链路任务进度与生成报告',
+            'POST /api/character/jobs/:jobId/cancel': '取消运行中的角色全链路任务',
+            'GET /api/character/jobs/:jobId/file/:name': '下载生成的 SK_Character_UE5.fbx、.blend 或 ue5_setup_ik_retarget.py',
+            'GET /api/skills': '列出映纹工坊内置 AI Skill 与分册参考手册元数据',
+            'GET /api/skills/:name': '读取指定 Skill 主路由（?format=json 返回结构化数据；?bundle=1 返回单页完整 Markdown；?download=1 下载附件）',
+            'GET /api/skills/:name/references/:file': '按需读取指定阶段的高密度实战参考手册 Markdown',
           },
           note: '自动化方法仅在已打开的同源浏览器页面中通过 window.__workbenchAuto 调用；这里没有未实现的 HTTP 控制端点。页面必须打开且已导入模型。',
         });
+      }
+      if (pathname === '/api/skills' && request.method === 'GET') {
+        return send(200, {
+          service: '映纹工坊 AI Skill 注册表',
+          skills: getSkillRegistry().listSkills(),
+        });
+      }
+      if (pathname.startsWith('/api/skills/')) {
+        if (request.method !== 'GET') throw new ApiError('Skill 接口仅支持 GET 请求。', 405);
+        const skillMatch = pathname.match(/^\/api\/skills\/([^/]+)(?:\/(references)\/([^/]+))?$/);
+        if (!skillMatch) throw new ApiError('Skill 请求路径或文件名无效。', 400);
+        let skillName;
+        try {
+          skillName = decodeURIComponent(skillMatch[1]);
+        } catch {
+          throw new ApiError('Skill 名称编码无效。', 400);
+        }
+        if (!SKILL_NAME_RE.test(skillName)) throw new ApiError('Skill 名称格式无效。', 400);
+
+        const reg = getSkillRegistry();
+        if (skillMatch[2] === 'references') {
+          let fileName;
+          try {
+            fileName = decodeURIComponent(skillMatch[3]);
+          } catch {
+            throw new ApiError('参考手册文件名编码无效。', 400);
+          }
+          if (!REF_FILE_RE.test(fileName)) throw new ApiError('参考手册文件名无效。', 400);
+          const ref = reg.getSkillReference(skillName, fileName);
+          if (!ref) throw new ApiError('未找到指定 Skill 参考手册。', 404);
+          response.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+          return response.end(ref.markdown);
+        }
+
+        const skill = reg.getSkill(skillName);
+        if (!skill) throw new ApiError('未找到指定 Skill。', 404);
+        const fmt = reqUrl.searchParams.get('format');
+        const bundle = reqUrl.searchParams.get('bundle');
+        const dl = reqUrl.searchParams.get('download');
+        if (fmt === 'json') {
+          return send(200, { skill });
+        }
+        if (bundle === '1' || bundle === 'true') {
+          const md = reg.getSkillBundle(skillName, { baseUrl: `http://${host}` });
+          const headers = { 'Content-Type': 'text/markdown; charset=utf-8' };
+          if (dl === '1' || dl === 'true') {
+            headers['Content-Disposition'] = `attachment; filename="${skill.id}-bundle.md"`;
+          }
+          response.writeHead(200, headers);
+          return response.end(md);
+        }
+        response.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+        return response.end(skill.skillMarkdown);
       }
       if (request.url !== '/api/generate') return send(404, {error: '接口不存在。'});
       if (request.method !== 'POST') return send(405, {error: '请使用 POST 请求。'});

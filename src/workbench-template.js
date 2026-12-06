@@ -28,6 +28,7 @@ export function buildWorkbenchHTML() {
       <label class="resolution" title="导出贴图的分辨率">贴图<select id="resolutionSelect" aria-label="贴图分辨率"><option value="8192">8K</option><option value="4096" selected>4K</option><option value="2048">2K</option><option value="1024">1K</option></select></label>
       <label class="lang-switch" title="界面语言 / Language" data-no-i18n="1">${I('globe', 14)}<select id="langSelect" aria-label="Language" data-no-i18n="1"><option value="zh-CN">简体中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label>
       <button type="button" class="top-text-button history-btn" id="historyBtn" title="查看并切换最近保存的历史项目与版本快照">${I('history', 15)}<span>历史存档</span><span class="history-count" id="historyCount" hidden>0</span></button>
+      <button type="button" class="top-text-button" id="aiSkillBtn" title="复制全链路 AI Skill 接入指令、同步命令或导出单页参考文档">${I('wand', 15)}<span data-no-i18n="1">AI Skill</span></button>
       <button class="top-text-button" id="apiSettings">${I('settings', 15)}接口设置</button>
       <button class="top-export" id="exportBtn">${I('download', 15)}导出贴图</button>
     </div>
@@ -158,6 +159,7 @@ export function buildWorkbenchHTML() {
         <div class="section-head"><span class="section-title">模型与朝向</span><span class="count">GLB / OBJ / FBX</span></div>
         <label class="import-model" for="modelInput">${I('cube', 18)}<span><strong id="modelLabel">导入你的模型</strong><small>需带 UV · 支持拖入</small></span><input id="modelInput" type="file" accept=".glb,.obj,.fbx" hidden></label>
         <button type="button" class="secondary-button mh-entry-btn" id="mhTopoBtn" title="使用 Houdini 20.5 引擎将非标准头模转为 UE5 严格 MetaHuman 拓扑并无损转烘 PBR 贴图">${I('wand', 14)}<span>转 MetaHuman 拓扑</span></button>
+        <button type="button" class="secondary-button mh-entry-btn char-entry-btn" id="charPipeEntryBtn" title="一键打通头模转 MetaHuman、180cm 身体组装、UE5 Manny 骨骼与裙摆绑定、头发 WPO 与 IK 重定向导出包">${I('layers', 14)}<span>角色全链路装配 · UE5 IK</span></button>
         <div class="orient-box" id="orientBox" hidden>
           <input id="appendModelInput" type="file" accept=".glb,.obj,.fbx" hidden>
           <div class="orient-actions">
@@ -792,6 +794,124 @@ export function buildWorkbenchHTML() {
       <button type="button" class="secondary-button" id="mhCancelBtn" hidden>取消转换</button>
       <button type="button" class="generate-btn" id="mhLoadWorkbenchBtn" hidden>载入工作台精修 4K 贴图</button>
       <button type="button" class="save-api" id="mhStartBtn">开始转换 MetaHuman 拓扑</button>
+    </div>
+  </div>
+</div>
+<div class="modal-backdrop" id="charPipeModal">
+  <div class="api-modal mh-modal" role="dialog" aria-modal="true" aria-label="角色全链路装配 · UE5 IK">
+    <div class="modal-head">
+      <div>
+        <div class="modal-kicker">映纹工坊 v2.0 · 一体化角色流水线</div>
+        <h2>角色全链路装配 · UE5 IK</h2>
+      </div>
+      <button type="button" id="closeCharPipeModal" class="quiet" title="关闭弹窗">${I('close', 18)}</button>
+    </div>
+
+    <div class="mh-env-bar" id="charEnvBar">正在探测本机 Blender / Houdini / UE5 角色工具链…</div>
+
+    <div class="mh-source-card char-part-grid">
+      <div class="char-part-item">
+        <div class="mh-source-head">
+          <strong>① 角色头模（可选直连当前工作台 / MetaHuman 结果）</strong>
+          <button type="button" class="secondary-button" id="charHeadPickBtn">${I('upload', 13)}<span>选择头模文件</span></button>
+        </div>
+        <label class="checkbox-row"><input type="checkbox" id="charUseMainAsHead" checked>使用当前工作台模型作为头模</label>
+        <div class="mh-source-name" id="charHeadSourceName">未选择头模（可勾选上方使用当前工作台模型或点击选择）</div>
+        <input id="charHeadInput" type="file" accept=".glb,.obj,.fbx" hidden>
+      </div>
+
+      <div class="char-part-item">
+        <div class="mh-source-head">
+          <strong>② 角色身体 / 服饰模型</strong>
+          <button type="button" class="secondary-button" id="charBodyPickBtn">${I('upload', 13)}<span>选择身体模型</span></button>
+        </div>
+        <div class="mh-source-name" id="charBodySourceName">未选择身体模型（支持 GLB / OBJ / FBX）</div>
+        <input id="charBodyInput" type="file" accept=".glb,.obj,.fbx" hidden>
+      </div>
+
+      <div class="char-part-item">
+        <div class="mh-source-head">
+          <strong>③ 角色头发（可选）</strong>
+          <button type="button" class="secondary-button" id="charHairPickBtn">${I('upload', 13)}<span>选择头发模型</span></button>
+        </div>
+        <div class="mh-source-name" id="charHairSourceName">可选：头发模型（不加骨骼 · 写入 UVWind WPO 微飘）</div>
+        <input id="charHairInput" type="file" accept=".glb,.obj,.fbx" hidden>
+      </div>
+    </div>
+
+    <div class="mh-options-grid">
+      <div class="char-field-grid">
+        <label class="field-row"><span>角色英文资产名</span><input id="charNameInput" type="text" class="compact-input" value="Hero_Character" placeholder="例如 Hero_Character"></label>
+        <label class="field-row"><span>目标身高 (cm)</span><input id="charHeightInput" type="number" class="compact-input" value="180" min="120" max="240"></label>
+      </div>
+      <label class="checkbox-row"><input type="checkbox" id="charAntiGhostOpt" checked>贴图抗重影 (weight^8) 与坏视角拦截策略</label>
+      <label class="checkbox-row"><input type="checkbox" id="charSkirtBonesOpt" checked>裙摆自动生成径向骨链（前中后左右 8 条）</label>
+      <label class="checkbox-row"><input type="checkbox" id="charPropBonesOpt" checked>武器 / 面具 / 挂件插槽及动态辅骨</label>
+      <label class="checkbox-row"><input type="checkbox" id="charHairWpoOpt" checked>头发零骨骼 · 写入 UVWind + WindData WPO 微飘</label>
+    </div>
+
+    <div class="mh-progress-box" id="charProgressBox" hidden>
+      <div class="mh-progress-top">
+        <span id="charProgressMsg">准备中…</span>
+        <span id="charProgressPct">0%</span>
+      </div>
+      <div class="mh-progress-track"><div class="mh-progress-fill" id="charProgressFill"></div></div>
+    </div>
+
+    <div class="mh-result-box" id="charResultBox" hidden>
+      <div class="mh-result-head">
+        <strong>角色全链路流水线已完成（Manny 骨骼 + IK 重定向就绪）</strong>
+      </div>
+      <div class="mh-result-meta" id="charResultMeta"></div>
+      <div class="mh-download-grid char-dl-grid">
+        <button type="button" class="secondary-button" id="charDlFbx" disabled>${I('download', 13)}<span>下载 SK_Character_UE5.fbx</span></button>
+        <button type="button" class="secondary-button" id="charDlBlend" disabled>${I('download', 13)}<span>下载 Character_Rigged.blend</span></button>
+        <button type="button" class="secondary-button" id="charDlUePy" disabled>${I('download', 13)}<span>下载 UE5 IK 脚本 (.py)</span></button>
+      </div>
+    </div>
+
+    <div class="modal-foot mh-modal-foot">
+      <button type="button" class="secondary-button" id="charCancelBtn" hidden>取消流水线</button>
+      <button type="button" class="save-api" id="charStartBtn">开始全链路装配与 IK 导出</button>
+    </div>
+  </div>
+</div>
+<div class="modal-backdrop" id="skillModal">
+  <div class="api-modal mh-modal skill-modal" role="dialog" aria-modal="true" aria-label="AI Skill 接入弹窗">
+    <div class="modal-head">
+      <div>
+        <div class="modal-kicker">映纹工坊 · 跨平台 AI Skill</div>
+        <h2>接入 Claude / Codex / Antigravity</h2>
+      </div>
+      <button type="button" id="closeSkillModal" class="quiet" title="关闭弹窗">${I('close', 18)}</button>
+    </div>
+
+    <div class="mh-env-bar" id="skillEnvBar">正在读取本地内置 AI Skill 清单…</div>
+
+    <div class="mh-source-card skill-info-card">
+      <div class="mh-source-head"><strong>本地 Skill 权威目录</strong></div>
+      <div class="mh-source-name" id="skillLocalPath">等待读取…</div>
+      <div class="mh-source-head skill-api-head"><strong>HTTP 接口入口</strong></div>
+      <div class="mh-source-name" id="skillEndpointUrl">未就绪</div>
+    </div>
+
+    <div class="skill-actions-grid">
+      <button type="button" class="generate-btn" id="skillCopyPromptBtn">${I('copy', 13)}<span>一键复制 AI 接入指令</span></button>
+      <button type="button" class="secondary-button" id="skillCopySyncBtn">${I('clipboard', 13)}<span>一键复制三端同步命令</span></button>
+      <button type="button" class="secondary-button" id="skillDownloadBundleBtn">${I('download', 13)}<span>下载单页完整版 (.md)</span></button>
+    </div>
+
+    <div class="skill-refs-section">
+      <div class="mh-source-head"><strong>分册实战手册（按需查阅）</strong></div>
+      <div class="skill-ref-list" id="skillRefList"></div>
+    </div>
+
+    <div class="skill-preview-wrap" id="skillPreviewWrap" hidden>
+      <div class="mh-source-head">
+        <strong id="skillPreviewTitle"></strong>
+        <button type="button" class="secondary-button compact-mini-btn" id="skillCopyPreviewBtn">复制本篇正文</button>
+      </div>
+      <pre class="skill-preview-box" id="skillPreviewBox"></pre>
     </div>
   </div>
 </div>`;

@@ -11,6 +11,8 @@ import { createNormalBrush, NORMAL_BRUSH_PRESETS } from './normal-brush.js';
 import { createLayerMaskBrush } from './layer-mask-brush.js';
 import { createUvMaskEditor } from './uv-mask-editor.js';
 import { mountMetaHumanPanel } from './metahuman-panel.js';
+import { mountCharacterPipelinePanel } from './character-pipeline-panel.js';
+import { mountSkillPanel } from './skill-panel.js';
 import { mountQualityPanel } from './quality-panel.js';
 import { mountBatchPanel } from './batch-panel.js';
 import { buildOpenAIEditMaskDataUrl } from './geometry-guides.js';
@@ -1241,6 +1243,13 @@ const mhPanel=mountMetaHumanPanel({
   toast,
   download,
 });
+mountCharacterPipelinePanel({
+  getMainModelSource:()=>scene.getMainModelSource?.()||null,
+  getMetaHumanJobId:()=>mhPanel.getActiveJobId?.()||null,
+  toast,
+  download,
+});
+mountSkillPanel({ toast, download });
 $('#downloadSource').onclick=()=>{if(state.source)download(state.source.url,'原始图片.png');};
 $$('.modal-backdrop').forEach(modal=>modal.onclick=e=>{if(e.target===modal)modal.classList.remove('open');});window.addEventListener('keydown',e=>{if(e.key==='Escape')$$('.modal-backdrop').forEach(m=>m.classList.remove('open'));if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();$('#generateBtn').click();}});
 // 原生透明 PNG 直接保留 Alpha 并按 3D 视角轮廓自动配准；不透明纯色背景自动抠底后配准，消除眼眶灰条与尺寸漂移。

@@ -104,3 +104,37 @@ export function selectReferencesForView(references = [], { activeRefId = null, r
 
   return [active, ...all.filter(r => r !== active)];
 }
+
+/**
+ * 细长件 / 武器 4K 精修相机阵预设（源于唐刀与刀鞘 4K 内容配准方案：分段 + 斜 45° 防拉丝 + 2x 特写防像素浪费）。
+ */
+export const SLENDER_SEGMENT_PRESETS = {
+  bladeFull: {
+    id: 'bladeFull',
+    label: '细长器物全段斜 45° 环绕 (8 视角)',
+    power: 8,
+    views: [
+      { id: 'front', yawDeg: 0, pitchDeg: 0, zoom: 1.0 },
+      { id: 'front_right', yawDeg: 45, pitchDeg: 0, zoom: 1.0 },
+      { id: 'right', yawDeg: 90, pitchDeg: 0, zoom: 1.0 },
+      { id: 'back_right', yawDeg: 135, pitchDeg: 0, zoom: 1.0 },
+      { id: 'back', yawDeg: 180, pitchDeg: 0, zoom: 1.0 },
+      { id: 'back_left', yawDeg: -135, pitchDeg: 0, zoom: 1.0 },
+      { id: 'left', yawDeg: -90, pitchDeg: 0, zoom: 1.0 },
+      { id: 'front_left', yawDeg: -45, pitchDeg: 0, zoom: 1.0 },
+    ],
+  },
+  hiltAndChapeCloseup: {
+    id: 'hiltAndChapeCloseup',
+    label: '首尾雕件 2x 分段特写 (6 视角)',
+    power: 8,
+    views: [
+      { id: 'head_front', yawDeg: 0, pitchDeg: 12, zoom: 2.0, offsetY: 0.34 },
+      { id: 'head_diag_r', yawDeg: 45, pitchDeg: 10, zoom: 2.0, offsetY: 0.34 },
+      { id: 'head_diag_l', yawDeg: -45, pitchDeg: 10, zoom: 2.0, offsetY: 0.34 },
+      { id: 'mid_front', yawDeg: 0, pitchDeg: 0, zoom: 1.6, offsetY: 0.0 },
+      { id: 'tail_front', yawDeg: 0, pitchDeg: -10, zoom: 2.0, offsetY: -0.34 },
+      { id: 'tail_back', yawDeg: 180, pitchDeg: -8, zoom: 2.0, offsetY: -0.34 },
+    ],
+  },
+};

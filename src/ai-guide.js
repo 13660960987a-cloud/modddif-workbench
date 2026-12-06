@@ -2,6 +2,14 @@
 export const GUIDE = `
 # 映纹工坊 · AI 使用与美术验收指南
 
+## 角色全链路高阶 Skill（强烈建议优先读取）
+
+除基础网页工坊操作外，需要完整复现电影级 4K PBR（含细长件 weight^8 抗重影）、MetaHuman 面部高度场/剑眉/睫毛/眼睑精修、防穿模 Manny 高阶绑定与长袍/握持动力学、发片转 Groom 真发丝与 UE 5.9 Lookdev（Burley 3S / 琉璃眼 / 1/3 光泽）、Q 版手办 Tripo H3.5 3D 打印预检，以及高审美 300 DPI 文创与物理全息渲染时，请读取内置 Skill：
+
+- GET /api/skills（列出内置 Skill 与 6 大分册参考手册）
+- GET /api/skills/yingwen-character-studio（主路由 SKILL.md）
+- GET /api/skills/yingwen-character-studio?bundle=1（单页合并完整版）
+
 ## 先读限制
 
 本页不是视觉评分模型。review-evaluate 仅校验外部评审提交的证据与分数，不会看图或自动给 9 分。当前尚未实现自动特写定位、自动返修预算控制或项目完整存档；工具区已有人工验收面板。先调用 capabilities() 发现真实方法，再调用 status() 查看当前任务。task ID 仅在页面本轮存活，不是持久化任务记录。
@@ -56,6 +64,8 @@ postMessage 仅允许本窗口同源消息；推荐直接调用 api。不支持�
 GET /api/health：健康状态。
 GET /api/config：无密钥的配置状态。
 GET /api/models：图片模型。
+GET /api/skills：列出内置 AI Skill 注册表（含 yingwen-character-studio）。
+GET /api/skills/yingwen-character-studio：读取全链路主路由与各阶段分册索引（支持 ?bundle=1 单页拉取）。
 GET /api/automation：接口发现。
 GET /api/automation/guide：本文，使用前先读。
 POST /api/config、DELETE /api/config、POST /api/generate 受来源限制；本地密钥调用必须来自工作台允许的 Origin。

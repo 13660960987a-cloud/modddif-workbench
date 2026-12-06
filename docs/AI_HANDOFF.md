@@ -58,6 +58,20 @@ const result = await api['review-evaluate']({revision, evidence, review});
 
 批量任务先生成清单，不默认覆盖原项目。新贴图先放独立输出目录，完成验收后逐对指定原图相对路径。写回前备份，写入前后核对 SHA-256；原图在过程中被修改则停止。保留 Unity `.meta`，但共享贴图可能影响多个对象，必须报告。GLB 内嵌贴图不能按外部 PNG 直接替换。
 
+## 第四条：跨平台 Agent Skill 接入（Claude / Codex / Antigravity / 云端 LLM）
+
+映纹工坊已将电影级角色全链路实战规范打包为标准 Skill `yingwen-character-studio`（位于 `skills/yingwen-character-studio/`）：
+
+- **HTTP 发现与在线拉取**：
+  - `GET /api/skills`：查看已注册 Skill 与 6 大按需参考分册列表；
+  - `GET /api/skills/yingwen-character-studio`：读取主路由 `SKILL.md`；
+  - `GET /api/skills/yingwen-character-studio?bundle=1`（或 `&download=1`）：合并单页版 / 下载投喂无法访问本机的网页端大模型。
+- **本机三端一键注册同步（Skill + MCP Server）**：
+  ```sh
+  node skills/yingwen-character-studio/scripts/sync_skill_to_agents.mjs && npm run register-mcp
+  ```
+  自动把 `yingwen-character-studio` 符号链接到三端全局 `skills/`，并将零依赖标准 MCP Server `yingwen-workbench`（`scripts/mcp-server.mjs`）注册至 Claude Code（`~/.claude.json`）、OpenAI Codex（`~/.codex/config.toml`）与 Google Antigravity（`~/.gemini/config/mcp_config.json`）。注册后 AI 在任意目录都能直接用 `yingwen_read_skill`、`yingwen_status`、`yingwen_metahuman_convert`、`yingwen_character_pipeline` 与 `yingwen_ensure_workbench` 跳过浏览器上传直调本地管线。
+
 ## Tripo P2
 
 Tripo 的 P2 文件规范在 `docs/TRIPO_AI_POLICY.md`，必须先读。P2 API 密钥只由本地后端读取，不能打印或放进前端。三角面上限 50000，四边面上限 25000；Smart UV 要求实际等价三角面不超过 80000。分件参数未完成当前 P2 schema 验证时，走后处理，不盲传 `generate_parts`。

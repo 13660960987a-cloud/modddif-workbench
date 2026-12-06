@@ -29,7 +29,8 @@ export function startAutomation({ scene, state, callScene, loadSource, toast, bu
     finally { if (activeTask === current) activeTask = null; state.busy = false; }
   };
   const capabilities = {
-    guide: '/api/automation/guide', interface: 'window.__workbenchAuto', version: '1.8.1',
+    guide: '/api/automation/guide', interface: 'window.__workbenchAuto', version: '2.0.0',
+    skills: '/api/skills', defaultSkill: '/api/skills/yingwen-character-studio',
     localOnly: true, paidOperations: ['generate-six', 'uv-refine'],
     localOperations: ['status', 'review-template', 'review-evaluate', 'capture-evidence', 'shade', 'ao', 'zones', 'export'],
     unsupported: ['HTTP automation queue', 'automatic vision scoring', 'automatic batch generation', 'direct GLB embedded-texture replacement'],

@@ -703,3 +703,27 @@ input[type=range]:disabled{opacity:.35}
 .relay-geo-row .checkbox-row{margin-top:0;font-size:11px;color:#cfe0ea}
 .relay-asset-card.guide{border-color:#2e4f63;background:#111b22}
 .relay-asset-card.guide .relay-asset-badge{color:#8ad4f5}
+.char-entry-btn{border-color:#3a5f58;background:#111f1d;color:#bdebe0}
+.char-entry-btn:hover:not(:disabled){border-color:#53b49b;background:#162b27;color:#e3fff8}
+.char-part-grid{display:flex;flex-direction:column;gap:8px}
+.char-part-item{padding-bottom:8px;border-bottom:1px solid #202429}
+.char-part-item:last-child{padding-bottom:0;border-bottom:0}
+.char-part-item .mh-source-head .secondary-button{width:auto;margin-top:0;height:26px;padding:0 9px;font-size:10px}
+.char-field-grid{display:grid;grid-template-columns:1fr 120px;gap:8px;margin-bottom:2px}
+.char-field-grid .field-row{display:flex;flex-direction:column;gap:4px;margin-top:0;color:#aeb7bd;font-size:10.5px}
+.char-field-grid .compact-input{width:100%}
+.char-dl-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.char-dl-grid .secondary-button{width:100%;margin-top:0;height:30px;padding:0 6px;font-size:10px}
+.skill-modal{width:min(620px,calc(100vw - 28px))}
+.skill-api-head{margin-top:8px}
+.skill-actions-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:10px}
+.skill-actions-grid .generate-btn,.skill-actions-grid .secondary-button{width:100%;margin-top:0;height:34px;padding:0 8px;font-size:11px;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.skill-refs-section{margin-top:11px;padding:9px 11px;border-radius:6px;background:#121519;border:1px solid #252b31}
+.skill-ref-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:7px}
+.skill-ref-item{width:100%;margin:0;height:auto;min-height:44px;padding:6px 9px;text-align:left;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px}
+.skill-ref-title{font-size:11px;color:#dbe5eb;line-height:1.3}
+.skill-ref-meta{font-size:9.5px;color:#83949e;font-family:var(--mono)}
+.skill-preview-wrap{margin-top:10px;padding:9px 11px;border-radius:6px;background:#0e1114;border:1px solid #29323a}
+.skill-preview-wrap .compact-mini-btn{width:auto;margin-top:0;height:24px;padding:0 9px;font-size:10px}
+.skill-preview-box{margin:7px 0 0;max-height:230px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:11px/1.55 var(--mono);color:#c8d3da;background:#090b0d;padding:8px 10px;border-radius:5px;border:1px solid #1e242a}
+

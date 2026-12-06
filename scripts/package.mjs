@@ -23,18 +23,30 @@ const TARGETS = [
 function run(cmd, opts) { execSync(cmd, { stdio: 'inherit', ...opts }); }
 
 /**
- * 复制 MetaHuman 本地桥接脚本与 Python 引擎目录到发行包运行时目录，避免 api-server 静态导入缺失。
+ * 复制本地桥接脚本（MetaHuman / Character / ComfyUI / Skill 注册表）及内置 skills 目录到发行包运行时目录，
+ * 避免 api-server 静态导入缺失或 /api/skills 无法发现参考手册。
  * @param {string} destRoot 目标运行时根目录（macOS 为 Resources，Windows 为应用根目录）
  */
 function copyMetaHumanRuntime(destRoot) {
   const scriptsDest = join(destRoot, 'scripts');
   mkdirSync(scriptsDest, { recursive: true });
   cpSync(join(root, 'scripts', 'metahuman-bridge.mjs'), join(scriptsDest, 'metahuman-bridge.mjs'));
+  cpSync(join(root, 'scripts', 'character-rig-bridge.mjs'), join(scriptsDest, 'character-rig-bridge.mjs'));
+  cpSync(join(root, 'scripts', 'skill-registry.mjs'), join(scriptsDest, 'skill-registry.mjs'));
+  cpSync(join(root, 'scripts', 'mcp-server.mjs'), join(scriptsDest, 'mcp-server.mjs'));
+  cpSync(join(root, 'scripts', 'register-mcp.mjs'), join(scriptsDest, 'register-mcp.mjs'));
   cpSync(join(root, 'scripts', 'comfyui-bridge.mjs'), join(scriptsDest, 'comfyui-bridge.mjs'));
   cpSync(join(root, 'scripts', 'metahuman_engine'), join(scriptsDest, 'metahuman_engine'), {
     recursive: true,
     filter: src => !src.includes('__pycache__') && !src.endsWith('.pyc'),
   });
+  cpSync(join(root, 'scripts', 'character_pipeline'), join(scriptsDest, 'character_pipeline'), {
+    recursive: true,
+    filter: src => !src.includes('__pycache__') && !src.endsWith('.pyc'),
+  });
+  if (existsSync(join(root, 'skills'))) {
+    cpSync(join(root, 'skills'), join(destRoot, 'skills'), { recursive: true });
+  }
 }
 
 // 1. Build the web page
@@ -109,8 +121,8 @@ for (const target of TARGETS) {
   <key>CFBundleName</key><string>映纹工坊</string>
   <key>CFBundleDisplayName</key><string>映纹工坊</string>
   <key>CFBundleIdentifier</key><string>com.modddif.workbench</string>
-  <key>CFBundleShortVersionString</key><string>1.8.1</string>
-  <key>CFBundleVersion</key><string>1.8.1</string>
+  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleVersion</key><string>2.0.0</string>
   <key>CFBundleExecutable</key><string>映纹工坊</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>

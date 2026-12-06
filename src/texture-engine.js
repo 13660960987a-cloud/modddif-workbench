@@ -41,6 +41,42 @@ export const GRAZING_GUARD_PRESETS = {
 export const DEFAULT_SINGLE_FADE = GRAZING_GUARD_PRESETS.standard.fade;
 export const DEFAULT_MULTI_FADE = [0.28, 0.94];
 export const DEFAULT_DIAGONAL_MULTI_FADE = [0.34, 0.94];
+export const DEFAULT_ANTI_GHOST_POWER = 8;
+
+/**
+ * 材质分区粗糙度/金属度保护预设（来源：主角 P2 身体、刀鞘与玉石贴图 4K 精修实证）。
+ * 防止反投或锐化把织物/皮肤洗出不自然的漆面油光。
+ */
+export const ORM_MATERIAL_PRESETS = {
+  skin: { id: 'skin', label: '人物皮肤', aoRange: [0.35, 1.0], roughnessRange: [0.38, 0.78], metallicRange: [0.0, 0.0] },
+  cloth: { id: 'cloth', label: '织物布料', aoRange: [0.25, 1.0], roughnessRange: [0.68, 0.96], metallicRange: [0.0, 0.04] },
+  bronze: { id: 'bronze', label: '青铜/古金件', aoRange: [0.20, 1.0], roughnessRange: [0.22, 0.58], metallicRange: [0.78, 1.0] },
+  lacquer: { id: 'lacquer', label: '漆木/傩面', aoRange: [0.25, 1.0], roughnessRange: [0.28, 0.62], metallicRange: [0.0, 0.15] },
+  blade: { id: 'blade', label: '寒铁刀刃', aoRange: [0.30, 1.0], roughnessRange: [0.16, 0.42], metallicRange: [0.85, 1.0] },
+};
+
+/**
+ * 坏视角自动门禁：结合有效 UV 覆盖率、法线正对均值及边缘色差判定是否允许该视角进入多面融合。
+ * @param {object} metrics
+ * @param {number} [metrics.coverageRatio=0] 有效像素占比 (0..1)
+ * @param {number} [metrics.meanFacing=0] 法线朝向均值 (0..1)
+ * @param {number} [metrics.colorDelta=0] 与基色均值的色差 (0..255)
+ */
+export function evaluateViewProjectionQuality({ coverageRatio = 0, meanFacing = 0, colorDelta = 0 } = {}) {
+  const cov = Number(coverageRatio) || 0;
+  const fac = Number(meanFacing) || 0;
+  const delta = Number(colorDelta) || 0;
+  const reasons = [];
+  if (cov < 0.08) reasons.push(`有效覆盖率过低 (${(cov * 100).toFixed(1)}% < 8%)`);
+  if (fac < 0.42) reasons.push(`法线正对度不足 (${fac.toFixed(2)} < 0.42，易产生掠射拉丝)`);
+  if (delta > 52) reasons.push(`跨视角色差过大 (Δ=${delta.toFixed(1)} > 52)`);
+  const score = Math.max(0, Math.min(100, Math.round(cov * 40 + fac * 60 - Math.max(0, delta - 18) * 0.8)));
+  return {
+    accepted: reasons.length === 0,
+    score,
+    reasons,
+  };
+}
 
 /**
  * 计算与 GPU Shader 一致的双法线（平滑顶点法线 + 真实几何面法线）防拉丝权重。
@@ -234,14 +270,24 @@ export function alignViewColors(acc, pixels, { minOverlap = 500, minGain = 0.72,
 }
 
 /** Weighted running average of one view's bake into an accumulator (straight alpha = weight). */
-export function accumulateView(acc, pixels, { power = 6 } = {}) {
+export function accumulateView(acc, pixels, { power = 6, antiGhost = false } = {}) {
   const { color, weight } = acc;
+  const effectivePower = antiGhost ? Math.max(DEFAULT_ANTI_GHOST_POWER, Number(power) || DEFAULT_ANTI_GHOST_POWER) : (Number(power) || 6);
   acc.cover ||= new Float32Array(weight.length);
   for (let i = 0, p = 0; i < weight.length; i++, p += 4) {
     const a = pixels[p + 3] / 255; if (!a) continue;
-    // 默认采用 facing^6 主导加权（配合斜 45° 视角时让最正对陡坡的视角以压倒性权重胜出，消除重影）。
-    const a2 = a * a;
-    const w = power === 6 ? a2 * a2 * a2 : Math.pow(a, power);
+    // 默认采用 facing^6；开启防重影高清模式或细长件模式时切至 facing^8 主导加权，让最优正对视角彻底压制斜视角叠影。
+    let w;
+    if (effectivePower === 6) {
+      const a2 = a * a;
+      w = a2 * a2 * a2;
+    } else if (effectivePower === 8) {
+      const a2 = a * a;
+      const a4 = a2 * a2;
+      w = a4 * a4;
+    } else {
+      w = Math.pow(a, effectivePower);
+    }
     const t = w / (weight[i] + w);
     color[p] += (pixels[p] - color[p]) * t; color[p + 1] += (pixels[p + 1] - color[p + 1]) * t; color[p + 2] += (pixels[p + 2] - color[p + 2]) * t;
     weight[i] += w; acc.cover[i] += a;
