@@ -30,7 +30,26 @@ export const ICONS = {
   clipboard: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4.5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1H9v-1Z"/>',
   wireframe: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16M3 9.5h18M3 14.5h18"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  panelLeft: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  panelRight: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+  grid: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/>',
+  sparkles: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M19 3l.7 1.8L21.5 5.5l-1.8.7L19 8l-.7-1.8-1.8-.7 1.8-.7L19 3Z"/>',
+  maximize: '<path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>',
+  sunMoon: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>',
 };
+
+/**
+ * 渲染工作台高定精密几何品牌徽标 SVG（单色等轴立方线框 + 中心工业群青坐标点）。
+ * @returns {string}
+ */
+export function brandLogoSVG() {
+  return `<svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+    <rect x="0.75" y="0.75" width="24.5" height="24.5" rx="6" fill="currentColor" fill-opacity="0.04" stroke="currentColor" stroke-opacity="0.2" stroke-width="1"/>
+    <path d="M13 5.4 19.6 9.2v7.6L13 20.6 6.4 16.8V9.2L13 5.4Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+    <path d="M6.7 9.4 13 13l6.3-3.6M13 13v7.3" stroke="currentColor" stroke-opacity="0.72" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="13" cy="9.2" r="1.45" fill="var(--accent-cobalt, #1D4ED8)"/>
+  </svg>`;
+}
 
 /**
  * 渲染指定名称的内联 SVG 图标字符串。

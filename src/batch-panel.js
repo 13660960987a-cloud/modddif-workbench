@@ -7,9 +7,17 @@ import { icon as I } from './icons.js';
  */
 export function mountBatchPanel({ toast }) {
   const button = document.createElement('button');
-  button.className = 'top-text-button';
-  button.innerHTML = `${I('layers', 15)}<span>批量任务</span>`;
-  document.querySelector('.top-actions').prepend(button);
+  button.type = 'button';
+  const menuSlot = document.querySelector('#moreMenuBatchSlot');
+  if (menuSlot) {
+    button.className = 'more-menu-item';
+    button.innerHTML = `${I('layers', 14)}<span>批量任务</span>`;
+    menuSlot.append(button);
+  } else {
+    button.className = 'top-text-button';
+    button.innerHTML = `${I('layers', 15)}<span>批量任务</span>`;
+    document.querySelector('.top-actions').prepend(button);
+  }
 
   const dialog = document.createElement('dialog');
   dialog.className = 'batch-dialog';

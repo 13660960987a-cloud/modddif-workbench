@@ -1,4 +1,4 @@
-import { icon as I } from './icons.js';
+import { icon as I, brandLogoSVG } from './icons.js';
 
 /**
  * 构建工作台主界面 HTML 骨架。
@@ -6,14 +6,13 @@ import { icon as I } from './icons.js';
  */
 export function buildWorkbenchHTML() {
   return `
-<div class="app-shell">
+<div class="app-shell" data-channel="color">
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark">m<span>•</span></div>
+      <button type="button" class="icon-button panel-toggle-btn" id="toggleLeftPanel" title="收起 / 展开左侧栏" aria-pressed="false">${I('panelLeft', 16)}</button>
+      <div class="brand-mark" aria-hidden="true">${brandLogoSVG()}</div>
       <div class="brand-name">映纹工坊</div>
-      <div class="crumb">/</div>
-      <div class="project-name" id="projectName">未导入模型</div>
-      <span class="local-badge">本地工作台</span>
+      <div class="project-pill"><span class="project-dot"></span><span class="project-name" id="projectName">未导入模型</span></div>
       <button type="button" class="save-badge" id="saveBadge" hidden title="点击立即将当前进度暂存到浏览器本地"><span class="save-dot"></span><span id="saveBadgeText"></span></button>
       <button type="button" class="quiet-text draft-clear-btn" id="clearDraftBtn" hidden title="清空浏览器本地自动暂存的草稿并重新开始">清空草稿</button>
     </div>
@@ -26,17 +25,28 @@ export function buildWorkbenchHTML() {
     </nav>
     <div class="top-actions">
       <label class="resolution" title="导出贴图的分辨率">贴图<select id="resolutionSelect" aria-label="贴图分辨率"><option value="8192">8K</option><option value="4096" selected>4K</option><option value="2048">2K</option><option value="1024">1K</option></select></label>
-      <label class="lang-switch" title="界面语言 / Language" data-no-i18n="1">${I('globe', 14)}<select id="langSelect" aria-label="Language" data-no-i18n="1"><option value="zh-CN">简体中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label>
       <button type="button" class="top-text-button history-btn" id="historyBtn" title="查看并切换最近保存的历史项目与版本快照">${I('history', 15)}<span>历史存档</span><span class="history-count" id="historyCount" hidden>0</span></button>
-      <button type="button" class="top-text-button" id="aiSkillBtn" title="复制全链路 AI Skill 接入指令、同步命令或导出单页参考文档">${I('wand', 15)}<span data-no-i18n="1">AI Skill</span></button>
-      <button class="top-text-button" id="apiSettings">${I('settings', 15)}接口设置</button>
-      <button class="top-export" id="exportBtn">${I('download', 15)}导出贴图</button>
+      <div class="more-menu-wrap" id="moreMenuWrap">
+        <button type="button" class="icon-button more-menu-btn" id="moreMenuBtn" title="更多工具" aria-haspopup="menu" aria-expanded="false">${I('more', 16)}</button>
+        <div class="more-menu-popover" id="moreMenuPopover" role="menu" hidden>
+          <div id="moreMenuBatchSlot"></div>
+          <button type="button" class="more-menu-item" id="aiSkillBtn" title="复制全链路 AI Skill 接入指令、同步命令或导出单页参考文档">${I('wand', 14)}<span data-no-i18n="1">AI Skill</span></button>
+          <button type="button" class="more-menu-item" id="apiSettings">${I('settings', 14)}<span>接口设置</span></button>
+          <div class="more-menu-divider"></div>
+          <button type="button" class="more-menu-item" id="zenModeBtn" title="一键隐藏 / 显示两侧面板，沉浸查看 3D 模型" aria-pressed="false">${I('maximize', 14)}<span>专注看模</span></button>
+          <button type="button" class="more-menu-item" id="themeToggleBtn" title="切换石膏画廊 / 暗室工坊界面主题">${I('sunMoon', 14)}<span>切换深浅主题</span></button>
+          <div class="more-menu-divider"></div>
+          <label class="more-menu-lang" title="界面语言 / Language" data-no-i18n="1">${I('globe', 14)}<select id="langSelect" aria-label="Language" data-no-i18n="1"><option value="zh-CN">简体中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label>
+        </div>
+      </div>
+      <button class="top-export" id="exportBtn">${I('download', 15)}<span>导出贴图</span></button>
+      <button type="button" class="icon-button panel-toggle-btn" id="toggleRightPanel" title="收起 / 展开右侧栏" aria-pressed="false">${I('panelRight', 16)}</button>
     </div>
   </header>
 
   <div class="workspace">
     <aside class="left-panel">
-      <section class="panel-section generate-section">
+      <section class="panel-section generate-section" data-left-section="create">
         <div class="section-head"><span class="section-title">生成贴图</span><span class="api-hint-inline" id="apiStatus" title="未配置密钥 · 可点右上角「接口设置」，或直接使用免 API 接力">未配置密钥</span></div>
         <div class="segmented gen-engine-seg" id="genEngineSeg" role="group" aria-label="生图引擎切换">
           <button type="button" class="active" data-gen-engine="cloud">云端 API</button>
@@ -56,21 +66,24 @@ export function buildWorkbenchHTML() {
             <label class="checkbox-row closeup-row" title="先把要加细节的地方放大到占满画面，仅重绘可见区域并自动边缘渐隐融合"><input type="checkbox" id="closeupToggle">局部放大</label>
             <div class="segmented compact-seg"><button data-generation="edits" class="active">参考图</button><button data-generation="generations">纯文字</button></div>
           </div>
-          <div class="geo-lock-opts" aria-label="源头几何对齐锁">
-            <label class="checkbox-row" title="自动以正交紧裁切让模型占满 1:1 画幅，消除透视畸变与废边距"><input type="checkbox" id="tightOrthoToggle" checked>正交紧裁切对齐</label>
-            <label class="checkbox-row" title="向图生图接口附带精确轮廓遮罩并在 GPT Image 启用高保真输入锁"><input type="checkbox" id="strictEditLockToggle" checked>轮廓遮罩 + 高保真锁</label>
-          </div>
           <p class="muted-note closeup-note" id="closeupNote" hidden>画面里只截这一块去生成，投射时边缘自动渐隐，和周围已贴好的部分融合。</p>
           <p id="generationHint" class="muted-note" hidden></p>
-          <div class="model-row-inline">
-            <label class="field-label" for="modelSelect">模型</label>
-            <div class="model-choice">
-              <select id="modelSelect"><option value="gpt-image-2">GPT Image 2 · 推荐</option><option value="__custom">手动输入模型名称…</option></select>
-              <button id="refreshModels" title="刷新接口模型列表">↻</button>
+          <details class="gen-settings tech-defaults-box">
+            <summary>模型与对齐锁（默认已配好）</summary>
+            <div class="geo-lock-opts" aria-label="源头几何对齐锁">
+              <label class="checkbox-row" title="自动以正交紧裁切让模型占满 1:1 画幅，消除透视畸变与废边距"><input type="checkbox" id="tightOrthoToggle" checked>正交紧裁切对齐</label>
+              <label class="checkbox-row" title="向图生图接口附带精确轮廓遮罩并在 GPT Image 启用高保真输入锁"><input type="checkbox" id="strictEditLockToggle" checked>轮廓遮罩 + 高保真锁</label>
             </div>
-          </div>
-          <input class="compact-input" id="customModel" placeholder="输入服务商提供的完整模型名称" hidden>
-          <p class="muted-note compact-note" id="modelFacts" title="请求尺寸只是发给接口的参数，实际尺寸以返回图片为准。">请求尺寸只是参数，实际尺寸以返回为准</p>
+            <div class="model-row-inline">
+              <label class="field-label" for="modelSelect">模型</label>
+              <div class="model-choice">
+                <select id="modelSelect"><option value="gpt-image-2">GPT Image 2 · 推荐</option><option value="__custom">手动输入模型名称…</option></select>
+                <button id="refreshModels" title="刷新接口模型列表">↻</button>
+              </div>
+            </div>
+            <input class="compact-input" id="customModel" placeholder="输入服务商提供的完整模型名称" hidden>
+            <p class="muted-note compact-note" id="modelFacts" title="请求尺寸只是发给接口的参数，实际尺寸以返回图片为准。">请求尺寸只是参数，实际尺寸以返回为准</p>
+          </details>
           <details class="gen-settings"><summary>选择多面视角（含斜 45° 防拉丝）</summary>
             <div class="face-quick-presets" id="facePresets">
               <button type="button" class="secondary-button compact-mini-btn" data-face-preset="six">6 正面</button>
@@ -132,7 +145,7 @@ export function buildWorkbenchHTML() {
         </details>
       </section>
 
-      <section class="panel-section ref-section">
+      <section class="panel-section ref-section" data-left-section="refs">
         <div class="ref-head">
           <label class="field-label ref-label">参考图片 <span class="count" id="refCount">0/8</span></label>
           <div class="ref-head-actions">
@@ -155,7 +168,7 @@ export function buildWorkbenchHTML() {
         </div>
       </section>
 
-      <section class="panel-section model-section">
+      <section class="panel-section model-section" data-left-section="model">
         <div class="section-head"><span class="section-title">模型与朝向</span><span class="count">GLB / OBJ / FBX</span></div>
         <label class="import-model" for="modelInput">${I('cube', 18)}<span><strong id="modelLabel">导入你的模型</strong><small>需带 UV · 支持拖入</small></span><input id="modelInput" type="file" accept=".glb,.obj,.fbx" hidden></label>
         <button type="button" class="secondary-button mh-entry-btn" id="mhTopoBtn" title="使用 Houdini 20.5 引擎将非标准头模转为 UE5 严格 MetaHuman 拓扑并无损转烘 PBR 贴图">${I('wand', 14)}<span>转 MetaHuman 拓扑</span></button>

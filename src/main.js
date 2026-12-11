@@ -536,9 +536,9 @@ function syncBrushUI(){$('#brushBox').hidden=!state.source;const st=brush?.state
   $('#projectBtn').lastChild.textContent=actionLabel;
 }
 function updateOverlay(){$('#overlayImage').style.opacity=Number($('#overlayOpacitySlider').value)/100;const scale=Number($('#scaleSlider').value)/100,x=Number($('#offsetXSlider').value),y=Number($('#offsetYSlider').value),angle=Number($('#rotationSlider').value);$('#projectionOverlay').style.transform=`translate(${x}%,${-y}%)`;$('#overlayImage').style.transform=`scale(${scale}) rotate(${-angle}deg)`;}
-function refreshLayers(){if(typeof scene?.getLayers!=='function')return;const layers=scene.getLayers()||[];if(!layers.some(l=>l.id===state.selected))state.selected=layers.at(-1)?.id??null;$('#layerCount').textContent=layers.length;$('#layerList').innerHTML=layers.length?layers.slice().reverse().map(l=>`<div class="layer-item ${l.id===state.selected?'selected':''}" data-layer="${escapeHTML(l.id)}"><button class="layer-eye" data-eye="${escapeHTML(l.id)}" title="切换图层显隐">${I(l.visible===false?'eyeOff':'eye',15)}</button><button type="button" class="layer-thumb ${l.thumbnail?'has-image':''}" data-layer-preview="${escapeHTML(l.id)}" title="点击放大查看映射内容">${l.thumbnail?`<img src="${l.thumbnail}" alt="${escapeHTML(l.name||'贴图图层')}">`:I(l.channel==='normal'?'layers':l.channel==='emissive'?'wand':'image',16)}</button><div class="layer-copy"><strong>${escapeHTML(l.name||'贴图图层')}</strong><span>${l.channel==='normal'?'法线':l.channel==='emissive'?'自发光':'基础颜色'} · ${Math.round((l.opacity??1)*100)}%</span></div></div>`).join(''):'<div class="empty-layers">投射或替换贴图后，图层会出现在这里。</div>';$$('[data-layer]').forEach(el=>{const layer=layers.find(l=>String(l.id)===el.dataset.layer);el.onclick=e=>{if(e.target.closest('[data-eye],[data-layer-preview]'))return;state.selected=layer.id;refreshLayers()};el.querySelector('[data-eye]').onclick=async()=>{await callScene('setLayer',layer.id,{visible:layer.visible===false});refreshLayers()};el.querySelector('[data-layer-preview]').onclick=()=>{const preview=scene.getLayerPreview?.(layer.id,{size:1024});if(!preview)return;const chText=layer.channel==='normal'?'法线':layer.channel==='emissive'?'自发光':'基础颜色';openLightbox({kicker:`图层映射预览 · ${chText}`,title:preview.name,src:preview.sourceUrl,uvSrc:preview.uvUrl,defaultTab:'uv',meta:preview.hasSource?'可点击右上角切换对比「投射源图」与「UV 映射结果」':'当前显示该图层全部材质合并后的 UV 映射结果'});};});const selected=layers.find(l=>l.id===state.selected);$('#opacitySlider').disabled=!selected;$('#opacitySlider').value=Math.round((selected?.opacity??1)*100);$('#opacityValue').textContent=$('#opacitySlider').value+'%';$('#deleteLayer').disabled=!selected;if(typeof syncLayerNormalInspector==='function')syncLayerNormalInspector();}
+function refreshLayers(){if(typeof scene?.getLayers!=='function')return;const layers=scene.getLayers()||[];if(!layers.some(l=>l.id===state.selected))state.selected=layers.at(-1)?.id??null;$('#layerCount').textContent=layers.length;$('#layerList').innerHTML=layers.length?layers.slice().reverse().map(l=>`<div class="layer-item ${l.id===state.selected?'selected':''}" data-layer="${escapeHTML(l.id)}"><button class="layer-eye" data-eye="${escapeHTML(l.id)}" title="切换图层显隐">${I(l.visible===false?'eyeOff':'eye',15)}</button><button type="button" class="layer-thumb ${l.thumbnail?'has-image':''}" data-layer-preview="${escapeHTML(l.id)}" title="点击放大查看映射内容">${l.thumbnail?`<img src="${l.thumbnail}" alt="${escapeHTML(l.name||'贴图图层')}">`:I(l.channel==='normal'?'layers':l.channel==='emissive'?'wand':'image',16)}</button><div class="layer-copy"><strong>${escapeHTML(l.name||'贴图图层')}</strong><span>${l.channel==='normal'?'法线':l.channel==='emissive'?'自发光':'基础颜色'} · ${Math.round((l.opacity??1)*100)}%</span></div></div>`).join(''):'<div class="empty-layers">投射或替换贴图后，图层会出现在这里。</div>';$$('[data-layer]').forEach(el=>{const layer=layers.find(l=>String(l.id)===el.dataset.layer);el.onclick=e=>{if(e.target.closest('[data-eye],[data-layer-preview]'))return;state.selected=layer.id;refreshLayers()};el.querySelector('[data-eye]').onclick=async()=>{await callScene('setLayer',layer.id,{visible:layer.visible===false});refreshLayers()};el.querySelector('[data-layer-preview]').onclick=()=>{const preview=scene.getLayerPreview?.(layer.id,{size:1024});if(!preview)return;const chText=layer.channel==='normal'?'法线':layer.channel==='emissive'?'自发光':'基础颜色';openLightbox({kicker:`图层映射预览 · ${chText}`,title:preview.name,src:preview.sourceUrl,uvSrc:preview.uvUrl,defaultTab:'uv',meta:preview.hasSource?'可点击右上角切换对比「投射源图」与「UV 映射结果」':'当前显示该图层全部材质合并后的 UV 映射结果'});};});const selected=layers.find(l=>l.id===state.selected);$('#opacitySlider').disabled=!selected;$('#opacitySlider').value=Math.round((selected?.opacity??1)*100);$('#opacityValue').textContent=$('#opacitySlider').value+'%';$('#deleteLayer').disabled=!selected;if(typeof syncLayerNormalInspector==='function')syncLayerNormalInspector();if(typeof syncAllRangeFills==='function')syncAllRangeFills();}
 function activateWithin(selector,button){$$(selector).forEach(b=>b.classList.toggle('active',b===button));}
-$$('[data-channel]').forEach(button=>button.onclick=async()=>{if(state.busy)return;const prev=state.channel;state.channel=button.dataset.channel;activateWithin('[data-channel]',button);
+$$('[data-channel]').forEach(button=>button.onclick=async()=>{if(state.busy)return;const prev=state.channel;state.channel=button.dataset.channel;activateWithin('[data-channel]',button);$('.app-shell')?.setAttribute('data-channel',state.channel);
   state.webRelay=null;$('#webRelayModal')?.classList.remove('open');
   leaveNormalBrush();
   leaveNormalMaskBrush?.();
@@ -1510,18 +1510,60 @@ document.addEventListener('keydown',e=>{
   else if(k==='u')click(state.lightUnlit?'#litBtn':'#unlitBtn');else if(k==='e')click('#exportBtn');else if(k==='?')$('#shortcutHelp').toggleAttribute('hidden');
 });
 $('#unlitBtn').addEventListener('click',()=>state.lightUnlit=true);$('#litBtn').addEventListener('click',()=>state.lightUnlit=false);
-// Right panel as tabs: one task area at a time, so it always fits the screen.
-const RP_TABS=[['project','投射'],['layers','图层'],['material','材质'],['tools','工具']];
+// 右侧检查器标签页：按任务分栏渲染并搭配图标，同时联动左轨工作站、专注看模、深浅主题与实时滑块进度。
+const RP_TABS=[['project','投射','wand'],['layers','图层','layers'],['material','材质','cube'],['tools','工具','settings']];
 (()=>{const rp=$('.right-panel');const map=[['.right-panel > .panel-section:not(.normal-section):not(.layers-section):not(.pbr-section):not(.cut-section):not(.viewport-settings)','project'],['.normal-section','project'],['.layers-section','layers'],['.pbr-section','material'],['.cut-section','tools'],['.viewport-settings','tools']];
   for(const [sel,tab] of map)$$(sel).forEach(el=>el.dataset.tab=tab);
-  // Inside the tools tab the cut and viewport sections are short; show them open.
+  // 工具栏下的切面与视口面板默认展开，减少二次点击。
   $$('.cut-details,.view-details').forEach(d=>d.open=true);
   const bar=document.createElement('div');bar.className='rp-tabs';bar.setAttribute('role','tablist');
-  bar.innerHTML=RP_TABS.map(([k,t])=>`<button role="tab" data-rptab="${k}">${t}<span class="rp-badge" id="rpBadge-${k}"></span></button>`).join('');
+  bar.innerHTML=RP_TABS.map(([k,t,ic])=>`<button role="tab" data-rptab="${k}">${I(ic,13)}<span>${t}</span><span class="rp-badge" id="rpBadge-${k}"></span></button>`).join('');
   rp.prepend(bar);})();
-function showTab(k){state.rpTab=k;$('.right-panel').dataset.active=k;$$('[data-rptab]').forEach(b=>{const on=b.dataset.rptab===k;b.classList.toggle('active',on);b.setAttribute('aria-selected',on);});}
+/** 更新全站范围滑块的已填充渐变百分比变量（--fill）。 */
+const syncRangeFill=el=>{if(!el||el.type!=='range')return;const min=Number(el.min||0),max=Number(el.max||100),val=Number(el.value||0);const pct=max>min?Math.max(0,Math.min(100,((val-min)/(max-min))*100)):0;el.style.setProperty('--fill',`${pct.toFixed(1)}%`);};
+const syncAllRangeFills=()=>$$('input[type="range"]').forEach(syncRangeFill);
+document.addEventListener('input',e=>{if(e.target?.type==='range')syncRangeFill(e.target);});
+document.addEventListener('change',e=>{if(e.target?.type==='range')syncRangeFill(e.target);});
+function showTab(k){state.rpTab=k;$('.right-panel').dataset.active=k;$$('[data-rptab]').forEach(b=>{const on=b.dataset.rptab===k;b.classList.toggle('active',on);b.setAttribute('aria-selected',on);});syncAllRangeFills();}
 $$('[data-rptab]').forEach(b=>b.onclick=()=>showTab(b.dataset.rptab));
 showTab('project');
+/** 同步顶栏面板折叠与专注看模的视觉高亮及无障碍状态。 */
+const syncShellControlStates=()=>{const shell=$('.app-shell');if(!shell)return;
+  const lc=shell.classList.contains('left-collapsed'),rc=shell.classList.contains('right-collapsed'),zen=lc&&rc;
+  const tl=$('#toggleLeftPanel'),tr=$('#toggleRightPanel'),zb=$('#zenModeBtn');
+  if(tl){tl.classList.toggle('active',lc);tl.setAttribute('aria-pressed',String(lc));}
+  if(tr){tr.classList.toggle('active',rc);tr.setAttribute('aria-pressed',String(rc));}
+  if(zb){zb.classList.toggle('active',zen);zb.setAttribute('aria-pressed',String(zen));}
+};
+const bindPanelToggle=(btnId,shellCls)=>{const btn=$(btnId),shell=$('.app-shell');if(!btn||!shell)return;
+  btn.addEventListener('click',()=>{shell.classList.toggle(shellCls);syncShellControlStates();});};
+bindPanelToggle('#toggleLeftPanel','left-collapsed');
+bindPanelToggle('#toggleRightPanel','right-collapsed');
+/** 收放顶部「更多工具」下拉菜单，点击动作项后自动闭合。 */
+const setMoreMenuOpen=open=>{const pop=$('#moreMenuPopover'),btn=$('#moreMenuBtn');if(!pop||!btn)return;
+  pop.hidden=!open;btn.classList.toggle('active',open);btn.setAttribute('aria-expanded',String(open));
+};
+$('#moreMenuBtn')?.addEventListener('click',e=>{e.stopPropagation();const pop=$('#moreMenuPopover');if(pop)setMoreMenuOpen(pop.hidden);});
+$('#moreMenuPopover')?.addEventListener('click',e=>{if(e.target.closest('.more-menu-lang, select'))return;setMoreMenuOpen(false);});
+document.addEventListener('click',e=>{if(!e.target.closest?.('#moreMenuWrap'))setMoreMenuOpen(false);});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')setMoreMenuOpen(false);});
+$('#zenModeBtn')?.addEventListener('click',()=>{const shell=$('.app-shell');if(!shell)return;
+  const shouldZen=!(shell.classList.contains('left-collapsed')&&shell.classList.contains('right-collapsed'));
+  shell.classList.toggle('left-collapsed',shouldZen);shell.classList.toggle('right-collapsed',shouldZen);
+  syncShellControlStates();
+});
+/** 初始化并绑定方案 C「石膏画廊」浅色默认 /「暗室工坊」深色切换。 */
+const applyUiTheme=theme=>{const next=theme==='obsidian'?'obsidian':'daylight';document.documentElement.dataset.theme=next;
+  try{localStorage.setItem('yingwen.uiTheme.v3',next);}catch{}
+  $('#themeToggleBtn')?.classList.toggle('active',next==='obsidian');
+};
+applyUiTheme((()=>{try{return localStorage.getItem('yingwen.uiTheme.v3')||'daylight';}catch{return 'daylight';}})());
+$('#themeToggleBtn')?.addEventListener('click',()=>{const cur=document.documentElement.dataset.theme==='obsidian'?'obsidian':'daylight';
+  const next=cur==='obsidian'?'daylight':'obsidian';applyUiTheme(next);
+  toast(next==='obsidian'?'已切换为「暗室工坊」深色主题':'已切换为「石膏画廊」浅色主题');
+});
+$('.app-shell')?.setAttribute('data-channel',state.channel||'color');
+syncAllRangeFills();
 // 美术验收面板使用当前场景取证，不触发 AI 请求。
 mountQualityPanel({scene, state, toast});
 mountBatchPanel({toast});
@@ -2251,6 +2293,7 @@ async function applyLoadedSnapshot(snapshot){
     state.channel=nextCh;
     const chBtn=$(`[data-channel="${nextCh}"]`);
     if(chBtn)activateWithin('[data-channel]',chBtn);
+    $('.app-shell')?.setAttribute('data-channel',nextCh);
     $('#generateLabel').textContent=state.channel==='normal'?'生成当前视角法线':state.channel==='emissive'?'生成当前视角自发光':'生成当前视角贴图';
     $('#channelLabel').textContent=state.channel==='normal'?'法线贴图':state.channel==='emissive'?'自发光':'基础颜色';
     $('#emissiveRow').hidden=state.channel!=='emissive';
